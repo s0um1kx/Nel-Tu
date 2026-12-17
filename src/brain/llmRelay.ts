@@ -131,13 +131,16 @@ async function callGemini(
         contents,
         generationConfig: {
           temperature: 0.7,
-          maxOutputTokens: 200,
+          maxOutputTokens: 600,
           responseMimeType: 'application/json',
         },
       }),
     },
   );
-  if (!resp.ok) throw new Error(`Gemini HTTP ${resp.status}`);
+  if (!resp.ok) {
+    const detail = await resp.text().catch(() => '');
+    throw new Error(`Gemini HTTP ${resp.status}${detail ? `: ${detail.slice(0, 120)}` : ''}`);
+  }
   const data = (await resp.json()) as {
     candidates?: { content?: { parts?: { text?: string }[] } }[];
   };
@@ -177,39 +180,37 @@ async function routeBrainRequest(rootDir: string, req: BrainRequest): Promise<Br
   const geminiKey = env.GEMINI_API_KEY ?? (explicit === 'gemini' ? env.LLM_API_KEY : '');
   const ollamaUrl = env.OLLAMA_URL || 'http://127.0.0.1:11434';
 
-  const provider =
-    explicit === 'groq' || (!explicit && groqKey)
-      ? 'groq'
-      : explicit === 'gemini' || (!explicit && geminiKey)
-        ? 'gemini'
-        : explicit === 'ollama' || (!explicit && env.OLLAMA_MODEL)
-          ? 'ollama'
-          : 'local-fallback';
+  const candidates: ('groq' | 'gemini' | 'ollama')[] = [];
+  const push = (p: 'groq' | 'gemini' | 'ollama') => {
+    if (!candidates.includes(p)) candidates.push(p);
+  };
+  if (explicit === 'groq' || explicit === 'gemini' || explicit === 'ollama') push(explicit);
+  if (groqKey) push('groq');
+  if (geminiKey) push('gemini');
+  if (explicit === 'ollama' || env.OLLAMA_MODEL) push('ollama');
 
-  try {
-    if (provider === 'groq' && groqKey) {
-      return await callGroq(groqKey, env.LLM_MODEL || 'openai/gpt-oss-20b', req);
+  const errors: string[] = [];
+  for (const p of candidates) {
+    try {
+      if (p === 'groq' && groqKey) {
+        return await callGroq(groqKey, env.LLM_MODEL || 'openai/gpt-oss-20b', req);
+      }
+      if (p === 'gemini' && geminiKey) {
+        return await callGemini(geminiKey, env.LLM_MODEL || 'gemini-flash-latest', req);
+      }
+      if (p === 'ollama') {
+        return await callOllama(ollamaUrl, env.LLM_MODEL || env.OLLAMA_MODEL || 'llama3.2', req);
+      }
+    } catch (err) {
+      errors.push(`${p}: ${err instanceof Error ? err.message : String(err)}`);
     }
-    if (provider === 'gemini' && geminiKey) {
-      return await callGemini(geminiKey, env.LLM_MODEL || 'gemini-2.5-flash', req);
-    }
-    if (provider === 'ollama') {
-      return await callOllama(ollamaUrl, env.LLM_MODEL || env.OLLAMA_MODEL || 'llama3.2', req);
-    }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return {
-      source: 'local-fallback',
-      model: 'rule-fallback',
-      plan: buildFallbackPlan(req.text, req.context),
-      warning: `${provider} unavailable (${msg}); using local fallback.`,
-    };
   }
 
   return {
     source: 'local-fallback',
     model: 'rule-fallback',
     plan: buildFallbackPlan(req.text, req.context),
+    ...(errors.length > 0 ? { warning: `${errors.join('; ')}; using local fallback.` } : {}),
   };
 }
 

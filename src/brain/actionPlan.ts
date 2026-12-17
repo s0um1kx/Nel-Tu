@@ -106,7 +106,7 @@ export function parseActionPlan(raw: unknown, fallbackSay = 'Hmm? Say that again
     : typeof obj.head_tilt === 'number'
       ? obj.head_tilt
       : 0;
-  const rawGesture = obj.gesture;
+  const rawGesture = obj.gesture === 'wave' ? 'small_wave' : obj.gesture;
   const gesture: ActionPlan['gesture'] =
     typeof rawGesture === 'string' && VALID_GESTURE.has(rawGesture as ActionPlan['gesture'])
       ? (rawGesture as ActionPlan['gesture'])
