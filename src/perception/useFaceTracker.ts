@@ -1,10 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
+import type { LandmarkPoint } from './faceMapper';
 import {
   INITIAL_TRACKER_STATE,
   mapFaceLandmarks,
   type FaceTrackerState,
 } from './faceMapper';
-import type { PerceptionEvent, PerceptionInput } from './types';
+import {
+  INITIAL_PRESENCE_STATE,
+  updatePresenceSignals,
+  type PresenceDetectorState,
+} from './presenceSignals';
+import {
+  INITIAL_SIGNALS,
+  type PerceptionEvent,
+  type PerceptionInput,
+  type PresenceEvent,
+  type SmoothedSignals,
+} from './types';
 import {
   INITIAL_WAVE_STATE,
   updateWaveDetector,
@@ -23,8 +35,22 @@ const HAND_MODEL_URL =
 type FaceLandmarkerInstance = {
   detectForVideo(video: HTMLVideoElement, timestamp: number): {
     faceLandmarks?: { x: number; y: number; z?: number }[][];
+    faceBlendshapes?: { categories?: { categoryName: string; score: number }[] }[];
   };
 };
+
+function sampleMeanLuma(video: HTMLVideoElement, canvas: HTMLCanvasElement): number | undefined {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return undefined;
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  let sum = 0;
+  const pixels = data.length / 4;
+  for (let i = 0; i < data.length; i += 4) {
+    sum += (0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) / 255;
+  }
+  return pixels > 0 ? sum / pixels : undefined;
+}
 
 type HandLandmarkerInstance = {
   detectForVideo(video: HTMLVideoElement, timestamp: number): {
@@ -63,12 +89,14 @@ async function getFaceLandmarker(): Promise<FaceLandmarkerInstance> {
         baseOptions: { modelAssetPath: FACE_MODEL_URL, delegate: 'GPU' },
         runningMode: 'VIDEO',
         numFaces: 2,
+        outputFaceBlendshapes: true,
       });
     } catch {
       return await vision.FaceLandmarker.createFromOptions(fileset, {
         baseOptions: { modelAssetPath: FACE_MODEL_URL, delegate: 'CPU' },
         runningMode: 'VIDEO',
         numFaces: 2,
+        outputFaceBlendshapes: true,
       });
     }
   })().catch((err) => {
@@ -109,24 +137,33 @@ export function useFaceTracker(
   enabled: boolean,
   onEvents: (events: PerceptionEvent[]) => void,
   outPerceptionRef?: React.MutableRefObject<PerceptionInput | null>,
+  onPresenceEvents?: (events: PresenceEvent[]) => void,
 ) {
   const [status, setStatus] = useState<FaceTrackerStatus>('idle');
   const [error, setError] = useState<string | null>(null);
   const [facePresent, setFacePresent] = useState(false);
+  const [signals, setSignals] = useState<SmoothedSignals>(INITIAL_SIGNALS);
 
   const localPerceptionRef = useRef<PerceptionInput | null>(null);
   const perceptionRef = outPerceptionRef ?? localPerceptionRef;
+  const signalsRef = useRef<SmoothedSignals>(INITIAL_SIGNALS);
   const stateRef = useRef<FaceTrackerState>(INITIAL_TRACKER_STATE);
+  const presenceRef = useRef<PresenceDetectorState>(INITIAL_PRESENCE_STATE);
   const waveRef = useRef<WaveTrackerState>(INITIAL_WAVE_STATE);
   const onEventsRef = useRef(onEvents);
   onEventsRef.current = onEvents;
+  const onPresenceEventsRef = useRef(onPresenceEvents);
+  onPresenceEventsRef.current = onPresenceEvents;
 
   useEffect(() => {
     if (!enabled) {
       perceptionRef.current = null;
+      signalsRef.current = INITIAL_SIGNALS;
       stateRef.current = INITIAL_TRACKER_STATE;
+      presenceRef.current = INITIAL_PRESENCE_STATE;
       waveRef.current = INITIAL_WAVE_STATE;
       setFacePresent(false);
+      setSignals(INITIAL_SIGNALS);
       setStatus('idle');
       setError(null);
       return;
@@ -135,8 +172,14 @@ export function useFaceTracker(
     let cancelled = false;
     let timer = 0;
     let lastTimestamp = 0;
+    let lastSignalUiAt = 0;
     let tickCount = 0;
+    let lastHandLandmarks: readonly (readonly LandmarkPoint[])[] = [];
+    let lastMeanLuma: number | undefined;
     let handLandmarker: HandLandmarkerInstance | null = null;
+    const lumaCanvas = document.createElement('canvas');
+    lumaCanvas.width = 16;
+    lumaCanvas.height = 12;
     setStatus('loading');
     setError(null);
 
@@ -164,10 +207,13 @@ export function useFaceTracker(
               stateRef.current = mapped.nextState;
               const events = [...mapped.events];
 
+              let wavedThisTick = false;
               if (handLandmarker && tickCount % 2 === 0) {
                 const handResult = handLandmarker.detectForVideo(video, ts + 0.5);
-                const wave = updateWaveDetector(handResult.landmarks ?? [], waveRef.current, now);
+                lastHandLandmarks = handResult.landmarks ?? [];
+                const wave = updateWaveDetector(lastHandLandmarks, waveRef.current, now);
                 waveRef.current = wave.nextState;
+                wavedThisTick = wave.waved;
                 if (wave.waved) {
                   events.push({
                     event: 'hand_wave',
@@ -179,6 +225,32 @@ export function useFaceTracker(
                   });
                 }
                 mapped.perception.waving = wave.waved;
+              }
+
+              if (tickCount % 9 === 1) {
+                lastMeanLuma = sampleMeanLuma(video, lumaCanvas);
+              }
+
+              const blendshapes = (result.faceBlendshapes ?? []).map((b) => b.categories ?? []);
+              const presence = updatePresenceSignals(
+                {
+                  faceLandmarks: result.faceLandmarks ?? [],
+                  faceBlendshapes: blendshapes,
+                  handLandmarks: lastHandLandmarks,
+                  waved: wavedThisTick,
+                  meanLuma: lastMeanLuma,
+                },
+                presenceRef.current,
+                now,
+              );
+              presenceRef.current = presence.nextState;
+              signalsRef.current = presence.signals;
+              if (now - lastSignalUiAt >= 250) {
+                lastSignalUiAt = now;
+                setSignals(presence.signals);
+              }
+              if (presence.events.length > 0 && onPresenceEventsRef.current) {
+                onPresenceEventsRef.current(presence.events);
               }
 
               perceptionRef.current = mapped.perception;
@@ -209,8 +281,9 @@ export function useFaceTracker(
       cancelled = true;
       window.clearTimeout(timer);
       perceptionRef.current = null;
+      signalsRef.current = INITIAL_SIGNALS;
     };
   }, [enabled, videoRef, perceptionRef]);
 
-  return { status, error, facePresent, perceptionRef };
+  return { status, error, facePresent, perceptionRef, signals, signalsRef };
 }
