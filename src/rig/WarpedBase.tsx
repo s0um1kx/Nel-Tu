@@ -75,6 +75,7 @@ export function WarpedBase({ motion }: { motion: Motion }) {
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    const rafHost = canvas.ownerDocument.defaultView ?? window;
     let raf = 0;
     let disposed = false;
 
@@ -209,7 +210,7 @@ export function WarpedBase({ motion }: { motion: Motion }) {
       loadWeight(RIG_ASSETS.headWeightImg, 3, 'head');
 
       const resize = () => {
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const dpr = Math.min(rafHost.devicePixelRatio || 1, 2);
         const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
         const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
         if (canvas.width !== w || canvas.height !== h) {
@@ -236,13 +237,13 @@ export function WarpedBase({ motion }: { motion: Motion }) {
           gl.uniform1f(uHeadNod, ready.head ? m.headNod : 0);
           gl.drawElements(gl.TRIANGLES, idx.length, gl.UNSIGNED_SHORT, 0);
         }
-        raf = requestAnimationFrame(draw);
+        raf = rafHost.requestAnimationFrame(draw);
       };
-      raf = requestAnimationFrame(draw);
+      raf = rafHost.requestAnimationFrame(draw);
 
       return () => {
         disposed = true;
-        cancelAnimationFrame(raf);
+        rafHost.cancelAnimationFrame(raf);
         ro.disconnect();
         gl.deleteBuffer(vbo);
         gl.deleteBuffer(ibo);
@@ -254,7 +255,7 @@ export function WarpedBase({ motion }: { motion: Motion }) {
       setFailed(true);
       return () => {
         disposed = true;
-        cancelAnimationFrame(raf);
+        rafHost.cancelAnimationFrame(raf);
       };
     }
   }, []);

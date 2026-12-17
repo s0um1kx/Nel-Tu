@@ -1,23 +1,28 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Brain,
+  Camera,
+  CameraOff,
   Ear,
   Eye,
   EyeOff,
   MessageCircle,
   MousePointer2,
+  PictureInPicture2,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
   Waves,
+  X,
 } from 'lucide-react';
-import { Blush, Brows, Eyelids, MouthStack, stageLayerStyle } from './rig/FaceOverlays';
-import { WarpedBase } from './rig/WarpedBase';
+import { useCameraFeed } from './perception/useCameraFeed';
+import { useFloatingWindow } from './perception/useFloatingWindow';
+import { CompanionStage } from './rig/CompanionStage';
 import {
   DEFAULT_SLIDERS,
   EXPRESSIONS,
   MOUTHS,
-  RIG_ASSETS,
   clamp,
   type ExprName,
   type Mode,
@@ -43,10 +48,14 @@ export default function App() {
   const [autoBlink, setAutoBlink] = useState(true);
   const [simulateAway, setSimulateAway] = useState(false);
   const [sliders, setSliders] = useState<Sliders>({ ...DEFAULT_SLIDERS });
+  const [studioOpen, setStudioOpen] = useState(false);
   const [tab, setTab] = useState<InspectorTab>('controls');
-  const [stageW, setStageW] = useState(640);
 
   const stageRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+
+  const { camera, enableCamera, disableCamera } = useCameraFeed();
+  const floating = useFloatingWindow();
 
   const { frame, snapshot, pushMemory, triggerBlink, resetSim, interactCharacter } = useCompanionSim(
     stageRef,
@@ -58,17 +67,23 @@ export default function App() {
       naturalIdle,
       autoBlink,
       simulateAway,
+      cameraActive: camera.kind === 'active',
+      floating: floating.kind !== 'off',
       sliders,
     },
+    floating.pipWindow,
   );
 
   useEffect(() => {
-    const el = stageRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(() => setStageW(el.clientWidth || 640));
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+    const video = videoRef.current;
+    if (!video) return;
+    if (camera.kind === 'active') {
+      video.srcObject = camera.stream;
+      void video.play().catch(() => {});
+    } else {
+      video.srcObject = null;
+    }
+  }, [camera]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -81,33 +96,14 @@ export default function App() {
         triggerBlink();
       } else if (e.key === 'r' || e.key === 'R') {
         reset();
+      } else if (e.key === 's' || e.key === 'S') {
+        setStudioOpen((v) => !v);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const scale = stageW / 1616;
-  const px = (v: number) => v * scale;
-
-  const gazeLid = frame.gazeY > 0 ? frame.gazeY * 0.006 : frame.gazeY * 0.004;
-  const eyelidBase = clamp(frame.eyelid + sliders.eyelid + gazeLid, 0, 1);
-  const eyelidL = Math.max(clamp(eyelidBase + 0.015, 0, 1), frame.blink);
-  const eyelidR = Math.max(clamp(eyelidBase - 0.015, 0, 1), frame.blink);
-  const browY = frame.browY + sliders.browY + frame.browExtra;
-
-  const status = simulateAway
-    ? 'Away'
-    : mode !== 'Idle'
-      ? mode
-      : frame.blink > 0.35
-        ? 'Blinking'
-        : follow
-          ? 'Tracking pointer'
-          : naturalIdle
-            ? 'Idle'
-            : 'Manual';
 
   const pickExpression = (name: ExprName) => {
     setExpression(name);
@@ -141,11 +137,25 @@ export default function App() {
     resetSim();
   };
 
+  const status = simulateAway
+    ? 'Away'
+    : floating.kind !== 'off'
+      ? 'Floating'
+      : mode !== 'Idle'
+        ? mode
+        : frame.blink > 0.35
+          ? 'Blinking'
+          : camera.kind === 'active'
+            ? 'Camera ready'
+            : follow
+              ? 'With you'
+              : 'Resting';
+
   const toggles: { label: string; icon: React.ReactNode; value: boolean; set: (v: boolean) => void }[] = [
     { label: 'Pointer gaze', icon: <MousePointer2 size={14} />, value: follow, set: setFollow },
     { label: 'Natural idle', icon: <Waves size={14} />, value: naturalIdle, set: setNaturalIdle },
     { label: 'Auto blink', icon: <Eye size={14} />, value: autoBlink, set: setAutoBlink },
-    { label: 'Simulate away', icon: <EyeOff size={14} />, value: simulateAway, set: setSimulateAway },
+    { label: 'Away mode', icon: <EyeOff size={14} />, value: simulateAway, set: setSimulateAway },
   ];
 
   const signed = (v: number) => `${v > 0 ? '+' : ''}${v}`;
@@ -183,374 +193,477 @@ export default function App() {
 
   const perceptionRows: [string, string][] = [
     ['Present', snapshot.present ? 'Yes' : 'No'],
+    ['Source', camera.kind === 'active' ? 'Camera' : 'Pointer'],
     ['Distance', snapshot.distance],
-    ['Pointer', snapshot.pointerState],
     ['Sudden move', snapshot.sudden ? 'Yes' : 'No'],
   ];
 
   const sectionHead = 'mono mb-2.5 flex items-center gap-2 text-[11px] uppercase tracking-[0.2em] text-[var(--muted)]';
+  const cameraActive = camera.kind === 'active';
+  const cameraBusy = camera.kind === 'requesting';
+
+  const floatingContent = floating.container
+    ? createPortal(
+        <div
+          className="relative flex h-screen w-screen flex-col items-center justify-center overflow-hidden p-2"
+          style={{
+            background:
+              'radial-gradient(ellipse 78% 68% at 50% 42%, #2d2047 0%, #171224 60%, #0d0a14 100%)',
+          }}
+        >
+          <div className="absolute left-3 top-3 z-10 flex items-center gap-2 rounded-full border border-white/10 bg-black/55 px-3 py-1 backdrop-blur-md">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#7de2bd]" />
+            <span className="text-xs font-medium text-[#f4effc]">{expression}</span>
+          </div>
+          <CompanionStage
+            stageRef={stageRef}
+            frame={frame}
+            eyelidTrim={sliders.eyelid}
+            browYTrim={sliders.browY}
+            onInteract={interactCharacter}
+            compact
+          />
+        </div>,
+        floating.container,
+      )
+    : null;
 
   return (
     <div
       data-safe-area-inset-root
       className="min-h-[100dvh] overflow-x-clip bg-[var(--bg)] text-[var(--ink)]"
     >
+      {floatingContent}
+
       <div className="mx-auto flex max-w-[1440px] flex-col gap-3 px-4 py-3 sm:px-6 lg:h-[100dvh]">
         <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-1">
           <div className="flex items-center gap-3">
-            <span className="text-sm font-semibold tracking-tight text-[var(--ink)]">Nel-Tu</span>
-            <span className="mono hidden text-[11px] uppercase tracking-[0.2em] text-[var(--muted)] sm:inline">
-              Companion Rig Studio
+            <span className="text-base font-semibold tracking-tight text-[var(--ink)]">Nel-Tu</span>
+            <span className="mono flex items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--panel)] px-3 py-1 text-[11px] uppercase tracking-[0.16em] text-[var(--mint)]">
+              <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--mint)] shadow-[0_0_8px_var(--mint)]" />
+              {expression} · {status}
             </span>
           </div>
-          <div className="flex items-center gap-2">
-            <span className="mono rounded-full border border-[var(--line)] bg-[var(--panel)] px-3 py-1 text-[11px] uppercase tracking-[0.15em] text-[var(--muted)]">
-              mouth {frame.mouth} · lid {Math.round(eyelidBase * 100)}%
-            </span>
+
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={triggerBlink}
-              className="mono rounded-full border border-[var(--line)] bg-[var(--panel)] px-3 py-1 text-[11px] uppercase tracking-[0.15em] text-[var(--ink)] transition-colors hover:bg-[var(--panel-2)]"
+              disabled={cameraBusy}
+              onClick={() => (cameraActive ? disableCamera() : void enableCamera())}
+              className={`flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                cameraActive
+                  ? 'border-[var(--mint)]/45 bg-[var(--mint)]/15 text-[var(--mint)]'
+                  : 'border-[var(--line)] bg-[var(--panel)] text-[var(--ink)] hover:bg-[var(--panel-2)]'
+              }`}
             >
-              Blink
+              {cameraActive ? <Camera size={14} /> : <CameraOff size={14} />}
+              <span>
+                {cameraBusy ? 'Requesting camera...' : cameraActive ? 'Camera on' : 'Enable camera'}
+              </span>
             </button>
+
             <button
               type="button"
-              onClick={reset}
-              aria-label="Reset rig"
-              className="flex items-center gap-1.5 rounded-full border border-[var(--line)] bg-[var(--panel)] px-3 py-1 text-[11px] font-medium uppercase tracking-[0.15em] text-[var(--muted)] transition-colors hover:bg-[var(--panel-2)] hover:text-[var(--ink)]"
+              onClick={() => (floating.kind !== 'off' ? floating.closeFloat() : void floating.openFloat())}
+              title="Open an always-on-top mini companion window above other tabs and apps"
+              className={`flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                floating.kind !== 'off'
+                  ? 'border-[var(--accent)]/50 bg-[var(--accent)]/15 text-[var(--accent)]'
+                  : 'border-[var(--line)] bg-[var(--panel)] text-[var(--ink)] hover:bg-[var(--panel-2)]'
+              }`}
             >
-              <RotateCcw size={12} />
-              <span className="mono">Reset</span>
+              <PictureInPicture2 size={14} />
+              <span>{floating.kind !== 'off' ? 'Dock back' : 'Float window'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setStudioOpen((v) => !v)}
+              aria-expanded={studioOpen}
+              className={`flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                studioOpen
+                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]'
+                  : 'border-[var(--line)] bg-[var(--panel)] text-[var(--muted)] hover:bg-[var(--panel-2)] hover:text-[var(--ink)]'
+              }`}
+            >
+              {studioOpen ? <X size={14} /> : <SlidersHorizontal size={14} />}
+              <span>Studio</span>
             </button>
           </div>
         </header>
 
-        <main className="grid min-h-0 flex-1 items-stretch gap-4 lg:grid-cols-[minmax(0,1fr)_396px]">
+        {(camera.kind === 'error' || floating.error) && (
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--accent)]/30 bg-[var(--panel)] px-4 py-2 text-xs text-[var(--ink)]">
+            <span>{camera.kind === 'error' ? camera.message : floating.error}</span>
+            {camera.kind === 'error' && (
+              <button
+                type="button"
+                onClick={() => void enableCamera()}
+                className="mono shrink-0 text-[11px] uppercase tracking-[0.14em] text-[var(--accent)] hover:underline"
+              >
+                Retry
+              </button>
+            )}
+          </div>
+        )}
+
+        <main
+          className={`grid min-h-0 flex-1 items-stretch gap-4 ${
+            studioOpen ? 'lg:grid-cols-[minmax(0,1fr)_396px]' : 'grid-cols-1'
+          }`}
+        >
           <section
             aria-label="Character stage"
-            className="relative flex min-h-[420px] items-center justify-center overflow-hidden rounded-[26px] border border-[var(--line)] p-3 sm:p-5"
+            className="relative flex min-h-[440px] flex-col items-center justify-center overflow-hidden rounded-[28px] border border-[var(--line)] p-3 sm:p-5"
             style={{
               background:
                 'radial-gradient(ellipse 68% 58% at 50% 44%, #2d2047 0%, #1d1530 52%, var(--stage) 100%)',
             }}
           >
             <div
-              className="pointer-events-none absolute inset-0 opacity-40"
+              className="pointer-events-none absolute inset-0 opacity-45"
               style={{
                 background:
-                  'radial-gradient(circle at 50% 35%, rgba(244, 143, 177, 0.08), transparent 55%)',
+                  'radial-gradient(circle at 50% 35%, rgba(244, 143, 177, 0.09), transparent 55%)',
               }}
             />
 
-            <div className="absolute left-3.5 top-3.5 z-10 flex items-center gap-2.5 rounded-full border border-[var(--line)] bg-black/50 px-3.5 py-1.5 backdrop-blur-md">
-              <h1 className="text-xs font-semibold leading-none sm:text-sm">{expression}</h1>
-              <span className="h-3 w-px bg-[var(--line)]" />
-              <span className="mono flex items-center gap-1.5 text-[10px] uppercase tracking-[0.16em] text-[var(--mint)] sm:text-[11px]">
-                <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--mint)] shadow-[0_0_8px_var(--mint)]" />
-                {status}
-              </span>
-            </div>
+            {floating.kind !== 'off' ? (
+              <div className="z-10 flex max-w-md flex-col items-center gap-3 rounded-3xl border border-[var(--line)] bg-black/35 p-6 text-center backdrop-blur-md">
+                <PictureInPicture2 size={24} className="text-[var(--accent)]" />
+                <p className="text-sm font-medium text-[var(--ink)]">
+                  Nel-Tu is floating above your other tabs and apps.
+                </p>
+                <p className="text-xs text-[var(--muted)]">
+                  Keep this tab open in the background so her animation and webcam access stay active.
+                </p>
+                <button
+                  type="button"
+                  onClick={floating.closeFloat}
+                  className="mt-1 rounded-full bg-[var(--accent)] px-4 py-1.5 text-xs font-semibold text-[var(--accent-ink)]"
+                >
+                  Return to main window
+                </button>
+              </div>
+            ) : (
+              <CompanionStage
+                stageRef={stageRef}
+                frame={frame}
+                eyelidTrim={sliders.eyelid}
+                browYTrim={sliders.browY}
+                onInteract={interactCharacter}
+              />
+            )}
 
             <div
-              ref={stageRef}
-              onPointerDown={interactCharacter}
-              className="relative mx-auto cursor-pointer touch-none select-none"
-              style={{
-                aspectRatio: '1616 / 1584',
-                width: 'min(100%, calc((100dvh - 120px) * 1.02))',
-                maxHeight: 'calc(100dvh - 120px)',
-              }}
+              className={`absolute bottom-3.5 left-3.5 z-10 overflow-hidden rounded-2xl border border-[var(--line)] bg-black/70 backdrop-blur-md transition-opacity ${
+                cameraActive ? 'opacity-100' : 'pointer-events-none opacity-0'
+              }`}
             >
-              <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
-                <WarpedBase
-                  motion={{
-                    hairAmp: frame.hairAmp,
-                    hairPhase: frame.hairPhase,
-                    breath: frame.breath,
-                    headAngle: frame.headAngle,
-                    headNod: frame.headNod,
-                  }}
-                />
-                <div
-                  style={{
-                    position: 'absolute',
-                    inset: 0,
-                    pointerEvents: 'none',
-                    transformOrigin: '50% 80%',
-                    transform: `rotate(${(frame.headAngle * 180) / Math.PI}deg) translateY(${px(frame.headNod * 5)}px)`,
-                  }}
-                >
-                  <Blush amount={frame.blush} />
-                  <img
-                    src={RIG_ASSETS.irisLeft}
-                    alt=""
-                    draggable={false}
-                    decoding="sync"
-                    style={{
-                      ...stageLayerStyle,
-                      transformOrigin: '37.25% 60.73%',
-                      transform: `translate(${px(frame.gazeX)}px, ${px(frame.gazeY)}px) scale(${frame.irisScale})`,
-                    }}
-                  />
-                  <img
-                    src={RIG_ASSETS.irisRight}
-                    alt=""
-                    draggable={false}
-                    decoding="sync"
-                    style={{
-                      ...stageLayerStyle,
-                      transformOrigin: '57.55% 58.08%',
-                      transform: `translate(${px(frame.gazeX)}px, ${px(frame.gazeY)}px) scale(${frame.irisScale})`,
-                    }}
-                  />
-                  <Eyelids amountL={eyelidL} amountR={eyelidR} />
-                  <Brows
-                    y={browY}
-                    leftRotate={frame.browLeftRotate}
-                    rightRotate={frame.browRightRotate}
-                  />
-                  <MouthStack active={frame.mouth} scaleX={frame.mouthSX} scaleY={frame.mouthSY} />
-                </div>
+              <video
+                ref={videoRef}
+                muted
+                playsInline
+                className="block h-[72px] w-[96px] -scale-x-100 object-cover"
+              />
+              <div className="flex items-center justify-center gap-1.5 bg-black/65 px-2 py-0.5">
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--mint)]" />
+                <span className="mono text-[9px] uppercase tracking-[0.14em] text-[var(--mint)]">
+                  Local only
+                </span>
               </div>
             </div>
-          </section>
 
-          <aside
-            aria-label="Rig controls"
-            className="slim-scroll flex min-h-0 flex-col rounded-[26px] border border-[var(--line)] bg-[var(--panel)] p-4 sm:p-5 lg:overflow-y-auto"
-          >
-            <div>
-              <h2 className={sectionHead}>
-                <Sparkles size={13} /> Expression
-              </h2>
-              <div className="grid grid-cols-3 gap-1.5">
-                {EXPRESSIONS.map((name, i) => (
+            {!studioOpen && floating.kind === 'off' && (
+              <div className="absolute bottom-3.5 left-1/2 z-10 flex w-max max-w-[calc(100%-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-full border border-[var(--line)] bg-black/55 px-2.5 py-1.5 backdrop-blur-md">
+                {EXPRESSIONS.map((name) => (
                   <button
                     key={name}
                     type="button"
                     onClick={() => pickExpression(name)}
                     aria-pressed={expression === name}
-                    className={`flex h-10 items-center justify-between rounded-xl border px-3 text-sm font-medium transition-all ${
+                    className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
                       expression === name
-                        ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)] shadow-[0_0_20px_rgba(244,143,177,0.22)]'
-                        : 'border-transparent bg-[var(--panel-2)] text-[var(--ink)] hover:border-[var(--line)] hover:bg-[#2a2141]'
+                        ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                        : 'text-[var(--muted)] hover:bg-white/10 hover:text-[var(--ink)]'
                     }`}
                   >
-                    <span>{name}</span>
-                    <span
-                      className={`mono text-[10px] ${
-                        expression === name ? 'opacity-65' : 'text-[var(--muted)] opacity-50'
-                      }`}
-                    >
-                      {i + 1}
-                    </span>
+                    {name}
+                  </button>
+                ))}
+                <span className="hidden h-4 w-px bg-[var(--line)] sm:inline-block" />
+                {MODES.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => pickMode(m.id)}
+                    aria-pressed={mode === m.id}
+                    title={m.id}
+                    className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
+                      mode === m.id
+                        ? 'bg-[var(--mint)]/20 text-[var(--mint)]'
+                        : 'text-[var(--muted)] hover:bg-white/10 hover:text-[var(--ink)]'
+                    }`}
+                  >
+                    {m.icon}
+                    <span className="hidden md:inline">{m.id}</span>
                   </button>
                 ))}
               </div>
+            )}
+          </section>
 
-              <div className="mt-3.5 space-y-3">
-                <div>
-                  <h3 className={sectionHead}>
-                    <MessageCircle size={13} /> Mode
-                  </h3>
-                  <div
-                    className="grid grid-cols-3 gap-1 rounded-xl bg-[var(--panel-2)] p-1"
-                    role="group"
-                    aria-label="Mode"
-                  >
-                    {MODES.map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => pickMode(m.id)}
-                        aria-pressed={mode === m.id}
-                        className={`flex h-9 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-semibold transition-colors ${
-                          mode === m.id
-                            ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
-                            : 'text-[var(--muted)] hover:text-[var(--ink)]'
-                        }`}
-                      >
-                        {m.icon}
-                        <span>{m.id}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <h3 className={sectionHead}>Mouth</h3>
-                  <div className="grid grid-cols-[1.5fr_repeat(5,1fr)] gap-1 rounded-xl bg-[var(--panel-2)] p-1">
-                    {MOUTHS.map((m) => {
-                      const active = mode === 'Idle' && frame.mouth === m.id;
-                      return (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => pickMouth(m.id)}
-                          aria-pressed={active}
-                          className={`flex h-8 items-center justify-center rounded-lg px-1.5 text-xs font-semibold transition-colors ${
-                            active
-                              ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
-                              : 'text-[var(--muted)] hover:text-[var(--ink)]'
-                          }`}
-                        >
-                          {m.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+          {studioOpen && (
+            <aside
+              aria-label="Rig studio"
+              className="slim-scroll flex min-h-0 flex-col rounded-[26px] border border-[var(--line)] bg-[var(--panel)] p-4 sm:p-5 lg:overflow-y-auto"
+            >
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--muted)]">
+                  Rig Studio
+                </h2>
+                <button
+                  type="button"
+                  onClick={reset}
+                  className="flex items-center gap-1 rounded-full border border-[var(--line)] px-2.5 py-1 text-[11px] font-medium text-[var(--muted)] hover:bg-[var(--panel-2)] hover:text-[var(--ink)]"
+                >
+                  <RotateCcw size={11} />
+                  <span>Reset</span>
+                </button>
               </div>
-            </div>
 
-            <div className="mt-5 grid grid-cols-2 gap-1 rounded-xl border border-[var(--line)] bg-[var(--bg)] p-1">
-              <button
-                type="button"
-                onClick={() => setTab('controls')}
-                className={`flex h-9 items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                  tab === 'controls'
-                    ? 'bg-[var(--panel-2)] text-[var(--ink)]'
-                    : 'text-[var(--muted)] hover:text-[var(--ink)]'
-                }`}
-              >
-                <SlidersHorizontal size={13} /> Motion & Rig
-              </button>
-              <button
-                type="button"
-                onClick={() => setTab('brain')}
-                className={`flex h-9 items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                  tab === 'brain'
-                    ? 'bg-[var(--panel-2)] text-[var(--ink)]'
-                    : 'text-[var(--muted)] hover:text-[var(--ink)]'
-                }`}
-              >
-                <Brain size={13} /> Brain & State
-              </button>
-            </div>
-
-            {tab === 'controls' ? (
-              <div className="mt-4 flex flex-1 flex-col gap-3">
-                <div className="grid grid-cols-2 gap-2">
-                  {toggles.map((tg) => (
+              <div>
+                <h3 className={sectionHead}>
+                  <Sparkles size={13} /> Expression
+                </h3>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {EXPRESSIONS.map((name, i) => (
                     <button
-                      key={tg.label}
+                      key={name}
                       type="button"
-                      role="switch"
-                      aria-checked={tg.value}
-                      onClick={() => tg.set(!tg.value)}
-                      className="flex h-10 items-center justify-between gap-2 rounded-xl bg-[var(--panel-2)] px-3 text-left transition-colors hover:bg-[#2a2141]"
+                      onClick={() => pickExpression(name)}
+                      aria-pressed={expression === name}
+                      className={`flex h-10 items-center justify-between rounded-xl border px-3 text-sm font-medium transition-all ${
+                        expression === name
+                          ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)] shadow-[0_0_20px_rgba(244,143,177,0.22)]'
+                          : 'border-transparent bg-[var(--panel-2)] text-[var(--ink)] hover:border-[var(--line)] hover:bg-[#2a2141]'
+                      }`}
                     >
-                      <span className="flex min-w-0 items-center gap-1.5 truncate text-xs font-medium whitespace-nowrap">
-                        <span className="shrink-0 text-[var(--muted)]">{tg.icon}</span>
-                        <span className="truncate">{tg.label}</span>
-                      </span>
+                      <span>{name}</span>
                       <span
-                        className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
-                          tg.value ? 'bg-[var(--accent)]' : 'bg-[#3c3059]'
+                        className={`mono text-[10px] ${
+                          expression === name ? 'opacity-65' : 'text-[var(--muted)] opacity-50'
                         }`}
                       >
-                        <span
-                          className="absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all"
-                          style={{ left: tg.value ? 18 : 2 }}
-                        />
+                        {i + 1}
                       </span>
                     </button>
                   ))}
                 </div>
 
-                <div className="space-y-1.5 pt-1">
-                  {sliderDefs.map((d) => {
-                    const v = sliders[d.key];
-                    const fill = ((v - d.min) / (d.max - d.min)) * 100;
-                    return (
-                      <label key={d.key} className="block">
-                        <span className="flex items-baseline justify-between gap-2">
-                          <span className="text-xs font-medium text-[var(--ink)]">{d.label}</span>
-                          <span className="mono text-[11px] text-[var(--muted)]">{d.fmt(v)}</span>
-                        </span>
-                        <input
-                          type="range"
-                          aria-label={d.label}
-                          min={d.min}
-                          max={d.max}
-                          step={d.step}
-                          value={v}
-                          style={{ ['--fill' as string]: `${fill}%` }}
-                          onChange={(e) =>
-                            setSliders((prev) => ({ ...prev, [d.key]: Number(e.target.value) }))
-                          }
-                        />
-                      </label>
-                    );
-                  })}
+                <div className="mt-3.5 space-y-3">
+                  <div>
+                    <h3 className={sectionHead}>
+                      <MessageCircle size={13} /> Mode
+                    </h3>
+                    <div
+                      className="grid grid-cols-3 gap-1 rounded-xl bg-[var(--panel-2)] p-1"
+                      role="group"
+                      aria-label="Mode"
+                    >
+                      {MODES.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => pickMode(m.id)}
+                          aria-pressed={mode === m.id}
+                          className={`flex h-9 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-semibold transition-colors ${
+                            mode === m.id
+                              ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                              : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                          }`}
+                        >
+                          {m.icon}
+                          <span>{m.id}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <h3 className={sectionHead}>Mouth</h3>
+                    <div className="grid grid-cols-[1.5fr_repeat(5,1fr)] gap-1 rounded-xl bg-[var(--panel-2)] p-1">
+                      {MOUTHS.map((m) => {
+                        const active = mode === 'Idle' && frame.mouth === m.id;
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => pickMouth(m.id)}
+                            aria-pressed={active}
+                            className={`flex h-8 items-center justify-center rounded-lg px-1.5 text-xs font-semibold transition-colors ${
+                              active
+                                ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                                : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                            }`}
+                          >
+                            {m.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                 </div>
               </div>
-            ) : (
-              <div className="mt-4 flex flex-1 flex-col gap-4">
-                <div className="grid grid-cols-2 gap-2">
-                  {perceptionRows.map(([label, value]) => (
-                    <div key={label} className="rounded-xl bg-[var(--panel-2)] px-3 py-2">
-                      <p className="mono text-[10px] uppercase tracking-[0.15em] text-[var(--muted)]">
-                        {label}
-                      </p>
-                      <p className="mt-0.5 text-sm font-semibold">{value}</p>
-                    </div>
-                  ))}
-                </div>
 
-                <div className="space-y-2">
-                  {meters.map((m) => (
-                    <div key={m.label}>
-                      <div className="flex items-baseline justify-between gap-2">
-                        <span className="text-xs font-medium">{m.label}</span>
-                        <span className="mono text-[11px] text-[var(--muted)]">{m.display}</span>
-                      </div>
-                      <div className="relative mt-1 h-2 overflow-hidden rounded-full bg-[#2f2547]">
-                        {m.centered ? (
-                          <>
-                            <span className="absolute left-1/2 top-0 h-full w-px bg-[var(--muted)] opacity-50" />
-                            <span
-                              className="absolute top-0 h-full rounded-full bg-[var(--accent)] transition-all duration-300"
-                              style={{
-                                left: m.value >= 0 ? '50%' : `${50 + m.value * 50}%`,
-                                width: `${Math.abs(m.value) * 50}%`,
-                              }}
-                            />
-                          </>
-                        ) : (
+              <div className="mt-4 grid grid-cols-2 gap-1 rounded-xl border border-[var(--line)] bg-[var(--bg)] p-1">
+                <button
+                  type="button"
+                  onClick={() => setTab('controls')}
+                  className={`flex h-9 items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    tab === 'controls'
+                      ? 'bg-[var(--panel-2)] text-[var(--ink)]'
+                      : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  <SlidersHorizontal size={13} /> Motion & Rig
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('brain')}
+                  className={`flex h-9 items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                    tab === 'brain'
+                      ? 'bg-[var(--panel-2)] text-[var(--ink)]'
+                      : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  <Brain size={13} /> Brain & State
+                </button>
+              </div>
+
+              {tab === 'controls' ? (
+                <div className="mt-4 flex flex-1 flex-col gap-3">
+                  <div className="grid grid-cols-2 gap-2">
+                    {toggles.map((tg) => (
+                      <button
+                        key={tg.label}
+                        type="button"
+                        role="switch"
+                        aria-checked={tg.value}
+                        onClick={() => tg.set(!tg.value)}
+                        className="flex h-10 items-center justify-between gap-2 rounded-xl bg-[var(--panel-2)] px-3 text-left transition-colors hover:bg-[#2a2141]"
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5 truncate text-xs font-medium whitespace-nowrap">
+                          <span className="shrink-0 text-[var(--muted)]">{tg.icon}</span>
+                          <span className="truncate">{tg.label}</span>
+                        </span>
+                        <span
+                          className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
+                            tg.value ? 'bg-[var(--accent)]' : 'bg-[#3c3059]'
+                          }`}
+                        >
                           <span
-                            className="absolute left-0 top-0 h-full rounded-full bg-[var(--mint)] transition-all duration-300"
-                            style={{ width: `${clamp(m.value, 0, 1) * 100}%` }}
+                            className="absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all"
+                            style={{ left: tg.value ? 18 : 2 }}
                           />
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                <div>
-                  <h3 className="mono mb-1.5 text-[10px] uppercase tracking-[0.18em] text-[var(--muted)]">
-                    Recent events
-                  </h3>
-                  <ul className="divide-y divide-[var(--line)]">
-                    {snapshot.memory.map((ev, i) => (
-                      <li key={`${ev.at}-${i}`} className="flex items-baseline justify-between gap-3 py-1.5">
-                        <span className="text-xs [overflow-wrap:anywhere]">{ev.label}</span>
-                        <span className="mono shrink-0 text-[10px] text-[var(--muted)]">
-                          {relTime(ev.at)}
                         </span>
-                      </li>
+                      </button>
                     ))}
-                  </ul>
-                </div>
-              </div>
-            )}
+                  </div>
 
-            <p className="mono mt-auto pt-4 text-[10px] text-[var(--muted)] opacity-75">
-              Keys 1-6 expressions · Space blink · R reset
-            </p>
-          </aside>
+                  <div className="space-y-1.5 pt-1">
+                    {sliderDefs.map((d) => {
+                      const v = sliders[d.key];
+                      const fill = ((v - d.min) / (d.max - d.min)) * 100;
+                      return (
+                        <label key={d.key} className="block">
+                          <span className="flex items-baseline justify-between gap-2">
+                            <span className="text-xs font-medium text-[var(--ink)]">{d.label}</span>
+                            <span className="mono text-[11px] text-[var(--muted)]">{d.fmt(v)}</span>
+                          </span>
+                          <input
+                            type="range"
+                            aria-label={d.label}
+                            min={d.min}
+                            max={d.max}
+                            step={d.step}
+                            value={v}
+                            style={{ ['--fill' as string]: `${fill}%` }}
+                            onChange={(e) =>
+                              setSliders((prev) => ({ ...prev, [d.key]: Number(e.target.value) }))
+                            }
+                          />
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-4 flex flex-1 flex-col gap-4">
+                  <div className="grid grid-cols-2 gap-2">
+                    {perceptionRows.map(([label, value]) => (
+                      <div key={label} className="rounded-xl bg-[var(--panel-2)] px-3 py-2">
+                        <p className="mono text-[10px] uppercase tracking-[0.15em] text-[var(--muted)]">
+                          {label}
+                        </p>
+                        <p className="mt-0.5 text-sm font-semibold">{value}</p>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="space-y-2">
+                    {meters.map((m) => (
+                      <div key={m.label}>
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-xs font-medium">{m.label}</span>
+                          <span className="mono text-[11px] text-[var(--muted)]">{m.display}</span>
+                        </div>
+                        <div className="relative mt-1 h-2 overflow-hidden rounded-full bg-[#2f2547]">
+                          {m.centered ? (
+                            <>
+                              <span className="absolute left-1/2 top-0 h-full w-px bg-[var(--muted)] opacity-50" />
+                              <span
+                                className="absolute top-0 h-full rounded-full bg-[var(--accent)] transition-all duration-300"
+                                style={{
+                                  left: m.value >= 0 ? '50%' : `${50 + m.value * 50}%`,
+                                  width: `${Math.abs(m.value) * 50}%`,
+                                }}
+                              />
+                            </>
+                          ) : (
+                            <span
+                              className="absolute left-0 top-0 h-full rounded-full bg-[var(--mint)] transition-all duration-300"
+                              style={{ width: `${clamp(m.value, 0, 1) * 100}%` }}
+                            />
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div>
+                    <h3 className="mono mb-1.5 text-[10px] uppercase tracking-[0.18em] text-[var(--muted)]">
+                      Recent events
+                    </h3>
+                    <ul className="divide-y divide-[var(--line)]">
+                      {snapshot.memory.map((ev, i) => (
+                        <li key={`${ev.at}-${i}`} className="flex items-baseline justify-between gap-3 py-1.5">
+                          <span className="text-xs [overflow-wrap:anywhere]">{ev.label}</span>
+                          <span className="mono shrink-0 text-[10px] text-[var(--muted)]">
+                            {relTime(ev.at)}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              )}
+
+              <p className="mono mt-auto pt-4 text-[10px] text-[var(--muted)] opacity-75">
+                1-6 expressions · Space blink · S studio · R reset
+              </p>
+            </aside>
+          )}
         </main>
       </div>
     </div>

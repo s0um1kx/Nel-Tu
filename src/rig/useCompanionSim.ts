@@ -42,12 +42,15 @@ export interface CompanionControls {
   naturalIdle: boolean;
   autoBlink: boolean;
   simulateAway: boolean;
+  cameraActive: boolean;
+  floating: boolean;
   sliders: Sliders;
 }
 
 export function useCompanionSim(
-  stageRef: React.RefObject<HTMLDivElement | null>,
+  stageRef: React.MutableRefObject<HTMLDivElement | null>,
   controls: CompanionControls,
+  animWindow: Window | null = null,
 ) {
   const [frame, setFrame] = useState<Frame>(FRAME0);
   const [snapshot, setSnapshot] = useState<Snapshot>(() => ({
@@ -206,16 +209,21 @@ export function useCompanionSim(
       }
     };
 
-    const onLeave = () => setAbsent(performance.now());
-    window.addEventListener('pointermove', onMove);
-    document.addEventListener('mouseleave', onLeave);
-    window.addEventListener('blur', onLeave);
-    return () => {
-      window.removeEventListener('pointermove', onMove);
-      document.removeEventListener('mouseleave', onLeave);
-      window.removeEventListener('blur', onLeave);
+    const onLeave = () => {
+      if (controlsRef.current.cameraActive || controlsRef.current.floating) return;
+      setAbsent(performance.now());
     };
-  }, [stageRef]);
+    const targets: Window[] = [window];
+    if (animWindow && animWindow !== window) {
+      targets.push(animWindow);
+    }
+    targets.forEach((w) => w.addEventListener('pointermove', onMove));
+    document.addEventListener('mouseleave', onLeave);
+    return () => {
+      targets.forEach((w) => w.removeEventListener('pointermove', onMove));
+      document.removeEventListener('mouseleave', onLeave);
+    };
+  }, [stageRef, animWindow]);
 
   useEffect(() => {
     const p = pointerRef.current;
@@ -259,14 +267,16 @@ export function useCompanionSim(
   }, [controls.autoBlink]);
 
   useEffect(() => {
+    const rafHost = animWindow ?? window;
     let raf = 0;
     let last = performance.now();
     const sim = simRef.current;
     sim.breathStart = last;
     sim.nextBurstAt = last + rand(4000, 9000);
 
-    const tick = (now: number) => {
-      const dt = Math.min(64, now - last);
+    const tick = (_rafTs: number) => {
+      const now = performance.now();
+      const dt = Math.min(64, Math.max(0, now - last));
       last = now;
       const dtS = dt / 1000;
       const t = now / 1000;
@@ -601,12 +611,12 @@ export function useCompanionSim(
           now,
         });
       }
-      raf = requestAnimationFrame(tick);
+      raf = rafHost.requestAnimationFrame(tick);
     };
 
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, []);
+    raf = rafHost.requestAnimationFrame(tick);
+    return () => rafHost.cancelAnimationFrame(raf);
+  }, [animWindow]);
 
   const resetSim = () => {
     brainRef.current = { ...BRAIN_DEFAULT };
