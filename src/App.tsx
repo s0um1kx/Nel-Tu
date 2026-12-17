@@ -8,11 +8,14 @@ import {
   Eye,
   EyeOff,
   MessageCircle,
+  Mic,
+  MicOff,
   MousePointer2,
   PictureInPicture2,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
+  Volume2,
   Waves,
   X,
 } from 'lucide-react';
@@ -20,6 +23,8 @@ import type { PerceptionInput } from './perception/types';
 import { useCameraFeed } from './perception/useCameraFeed';
 import { useFaceTracker } from './perception/useFaceTracker';
 import { useFloatingWindow } from './perception/useFloatingWindow';
+import { useMicrophoneVad } from './voice/useMicrophoneVad';
+import { useVoicePlayer } from './voice/useVoicePlayer';
 import { CompanionStage } from './rig/CompanionStage';
 import {
   DEFAULT_SLIDERS,
@@ -41,6 +46,15 @@ const MODES: { id: Mode; icon: React.ReactNode }[] = [
   { id: 'Talking', icon: <MessageCircle size={14} /> },
 ];
 
+const SAMPLE_LINES: Record<ExprName, string> = {
+  Neutral: 'Hey there. I can watch the room and listen whenever you speak.',
+  Happy: 'Hey! Good to see you. I was hoping you would come back.',
+  Sleepy: 'Mmm... it is getting pretty quiet around here.',
+  Annoyed: 'Hey, do not ignore me like that.',
+  Surprised: 'Whoa! You caught me completely off guard.',
+  Shy: 'W-what? Why are you looking at me like that?',
+};
+
 export default function App() {
   const [expression, setExpression] = useState<ExprName>('Neutral');
   const [mode, setMode] = useState<Mode>('Idle');
@@ -59,6 +73,10 @@ export default function App() {
   const { camera, enableCamera, disableCamera } = useCameraFeed();
   const floating = useFloatingWindow();
   const cameraPerceptionRef = useRef<PerceptionInput | null>(null);
+
+  const voice = useVoicePlayer(() => {
+    setMode((curr) => (curr === 'Talking' ? 'Idle' : curr));
+  });
 
   const {
     frame,
@@ -85,7 +103,27 @@ export default function App() {
     },
     floating.pipWindow,
     cameraPerceptionRef,
+    {
+      speakingRef: voice.speakingRef,
+      levelRef: voice.speechLevelRef,
+    },
   );
+
+  const micVad = useMicrophoneVad({
+    onSpeechStart: () => {
+      if (voice.speakingRef.current) {
+        voice.stop();
+        pushMemory('Interrupted speech', 1000);
+      } else {
+        pushMemory('User speaking', 2500);
+      }
+      setManualMouth(null);
+      setMode('Listening');
+    },
+    onSpeechEnd: () => {
+      setMode((curr) => (curr === 'Listening' ? 'Idle' : curr));
+    },
+  });
 
   const tracker = useFaceTracker(
     videoRef,
@@ -136,10 +174,25 @@ export default function App() {
 
   const pickMode = (next: Mode) => {
     if (next === mode) return;
+    if (next !== 'Talking' && voice.speakingRef.current) {
+      voice.stop();
+    }
     setMode(next);
     setManualMouth(null);
     if (next === 'Talking') pushMemory('Started talking');
     if (next === 'Listening') pushMemory('Listening to user');
+  };
+
+  const toggleVoiceSample = () => {
+    if (voice.speaking) {
+      voice.stop();
+      setMode('Idle');
+      return;
+    }
+    setManualMouth(null);
+    setMode('Talking');
+    pushMemory('Voice line played', 1200);
+    voice.speakText(SAMPLE_LINES[expression], expression);
   };
 
   const pickMouth = (m: Mouth) => {
@@ -148,6 +201,7 @@ export default function App() {
   };
 
   const reset = () => {
+    voice.stop();
     setExpression('Neutral');
     setMode('Idle');
     setManualMouth(null);
@@ -161,23 +215,27 @@ export default function App() {
 
   const status = simulateAway
     ? 'Away'
-    : floating.kind !== 'off'
-      ? 'Floating'
-      : mode !== 'Idle'
-        ? mode
-        : frame.blink > 0.35
-          ? 'Blinking'
-          : camera.kind === 'active'
-            ? tracker.status === 'loading'
-              ? 'Loading face tracker'
-              : tracker.status === 'error'
-                ? 'Tracker error'
-                : tracker.facePresent
-                  ? 'Watching you'
-                  : 'Looking for you'
-            : follow
-              ? 'With you'
-              : 'Resting';
+    : micVad.userSpeaking
+      ? 'Hearing you'
+      : voice.speaking
+        ? 'Speaking'
+        : floating.kind !== 'off'
+          ? 'Floating'
+          : mode !== 'Idle'
+            ? mode
+            : frame.blink > 0.35
+              ? 'Blinking'
+              : camera.kind === 'active'
+                ? tracker.status === 'loading'
+                  ? 'Loading face tracker'
+                  : tracker.status === 'error'
+                    ? 'Tracker error'
+                    : tracker.facePresent
+                      ? 'Watching you'
+                      : 'Looking for you'
+                : follow
+                  ? 'With you'
+                  : 'Resting';
 
   const toggles: { label: string; icon: React.ReactNode; value: boolean; set: (v: boolean) => void }[] = [
     { label: 'Pointer gaze', icon: <MousePointer2 size={14} />, value: follow, set: setFollow },
@@ -229,6 +287,8 @@ export default function App() {
   const sectionHead = 'mono mb-2.5 flex items-center gap-2 text-[11px] uppercase tracking-[0.2em] text-[var(--muted)]';
   const cameraActive = camera.kind === 'active';
   const cameraBusy = camera.kind === 'requesting';
+  const micActive = micVad.mic.kind === 'active';
+  const micBusy = micVad.mic.kind === 'requesting';
 
   const floatingContent = floating.container
     ? createPortal(
@@ -292,6 +352,33 @@ export default function App() {
 
             <button
               type="button"
+              disabled={micBusy}
+              onClick={() => (micActive ? micVad.disableMic() : void micVad.enableMic())}
+              className={`flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                micActive
+                  ? 'border-[var(--mint)]/45 bg-[var(--mint)]/15 text-[var(--mint)]'
+                  : 'border-[var(--line)] bg-[var(--panel)] text-[var(--ink)] hover:bg-[var(--panel-2)]'
+              }`}
+            >
+              {micActive ? <Mic size={14} /> : <MicOff size={14} />}
+              <span>{micBusy ? 'Requesting mic...' : micActive ? 'Mic on' : 'Enable mic'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleVoiceSample}
+              className={`flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                voice.speaking
+                  ? 'border-[var(--accent)]/50 bg-[var(--accent)]/15 text-[var(--accent)]'
+                  : 'border-[var(--line)] bg-[var(--panel)] text-[var(--ink)] hover:bg-[var(--panel-2)]'
+              }`}
+            >
+              <Volume2 size={14} />
+              <span>{voice.speaking ? 'Stop voice' : 'Test voice'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => (floating.kind !== 'off' ? floating.closeFloat() : void floating.openFloat())}
               title="Open an always-on-top mini companion window above other tabs and apps"
               className={`flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ${
@@ -320,10 +407,14 @@ export default function App() {
           </div>
         </header>
 
-        {(camera.kind === 'error' || tracker.error || floating.error) && (
+        {(camera.kind === 'error' || micVad.mic.kind === 'error' || tracker.error || floating.error) && (
           <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--accent)]/30 bg-[var(--panel)] px-4 py-2 text-xs text-[var(--ink)]">
             <span>
-              {camera.kind === 'error' ? camera.message : (tracker.error ?? floating.error)}
+              {camera.kind === 'error'
+                ? camera.message
+                : micVad.mic.kind === 'error'
+                  ? micVad.mic.message
+                  : (tracker.error ?? floating.error)}
             </span>
             {camera.kind === 'error' && (
               <button

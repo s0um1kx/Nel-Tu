@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PerceptionEvent, PerceptionInput } from '../perception/types';
+import { mapVolumeToMouth } from '../voice/audioMapper';
 import {
   BRAIN_DEFAULT,
   DEFAULT_SLIDERS,
@@ -48,11 +49,17 @@ export interface CompanionControls {
   sliders: Sliders;
 }
 
+export interface VoiceFeedRefs {
+  speakingRef: React.MutableRefObject<boolean>;
+  levelRef: React.MutableRefObject<number>;
+}
+
 export function useCompanionSim(
   stageRef: React.MutableRefObject<HTMLDivElement | null>,
   controls: CompanionControls,
   animWindow: Window | null = null,
   cameraPerceptionRef?: React.MutableRefObject<PerceptionInput | null>,
+  voiceRefs?: VoiceFeedRefs,
 ) {
   const [frame, setFrame] = useState<Frame>(FRAME0);
   const [snapshot, setSnapshot] = useState<Snapshot>(() => ({
@@ -576,41 +583,49 @@ export function useCompanionSim(
       }
 
       if (s.mode === 'Talking') {
-        const phaseFor = now - sim.talkPhaseStart;
-        if (sim.talkPhase === 'inhale') {
-          sim.talkMouth = 'closed';
-          sim.talkBreath = smooth(phaseFor / 350);
-          if (phaseFor >= 350) {
-            sim.talkPhase = 'phrase';
-            sim.talkPhaseStart = now;
-            sim.phraseEndsAt = now + rand(1500, 2400);
-            sim.nextMouthAt = now;
-          }
-        } else if (sim.talkPhase === 'phrase') {
-          sim.talkBreath = lerp(sim.talkBreath, 0.45, 1 - Math.exp(-dt / 600));
-          if (now >= sim.nextMouthAt) {
-            sim.talkMouth = TALK_SEQ[sim.talkIdx % TALK_SEQ.length];
-            sim.talkIdx += 1;
-            sim.nextMouthAt = now + rand(115, 165);
-          }
-          if (now >= sim.phraseEndsAt) {
-            sim.talkPhase = 'pause';
-            sim.talkPhaseStart = now;
-            sim.talkPauseDur = rand(450, 800);
-            sim.talkMouth = 'closed';
-            triggerBlink();
-          }
+        if (voiceRefs?.speakingRef.current) {
+          const mapped = mapVolumeToMouth(voiceRefs.levelRef.current, now);
+          mouth = mapped.mouth;
+          mouthSX = mapped.scaleX;
+          mouthSY = mapped.scaleY;
+          sim.talkBreath = lerp(sim.talkBreath, 0.38, 1 - Math.exp(-dt / 400));
         } else {
-          sim.talkMouth = 'closed';
-          sim.talkBreath = lerp(sim.talkBreath, 0.12, 1 - Math.exp(-dt / 250));
-          if (phaseFor >= sim.talkPauseDur) {
-            sim.talkPhase = 'inhale';
-            sim.talkPhaseStart = now;
+          const phaseFor = now - sim.talkPhaseStart;
+          if (sim.talkPhase === 'inhale') {
+            sim.talkMouth = 'closed';
+            sim.talkBreath = smooth(phaseFor / 350);
+            if (phaseFor >= 350) {
+              sim.talkPhase = 'phrase';
+              sim.talkPhaseStart = now;
+              sim.phraseEndsAt = now + rand(1500, 2400);
+              sim.nextMouthAt = now;
+            }
+          } else if (sim.talkPhase === 'phrase') {
+            sim.talkBreath = lerp(sim.talkBreath, 0.45, 1 - Math.exp(-dt / 600));
+            if (now >= sim.nextMouthAt) {
+              sim.talkMouth = TALK_SEQ[sim.talkIdx % TALK_SEQ.length];
+              sim.talkIdx += 1;
+              sim.nextMouthAt = now + rand(115, 165);
+            }
+            if (now >= sim.phraseEndsAt) {
+              sim.talkPhase = 'pause';
+              sim.talkPhaseStart = now;
+              sim.talkPauseDur = rand(450, 800);
+              sim.talkMouth = 'closed';
+              triggerBlink();
+            }
+          } else {
+            sim.talkMouth = 'closed';
+            sim.talkBreath = lerp(sim.talkBreath, 0.12, 1 - Math.exp(-dt / 250));
+            if (phaseFor >= sim.talkPauseDur) {
+              sim.talkPhase = 'inhale';
+              sim.talkPhaseStart = now;
+            }
           }
+          mouth = sim.talkMouth;
+          mouthSX = 1;
+          mouthSY = sim.talkPhase === 'phrase' ? 0.95 + 0.12 * Math.abs(Math.sin(now / 95)) : 1;
         }
-        mouth = sim.talkMouth;
-        mouthSX = 1;
-        mouthSY = sim.talkPhase === 'phrase' ? 0.95 + 0.12 * Math.abs(Math.sin(now / 95)) : 1;
         nod += noise(t * 0.9 + 5) * 0.15;
       } else if (s.mode === 'Listening') {
         if (now >= sim.nextNodAt) {
