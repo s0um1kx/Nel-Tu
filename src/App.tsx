@@ -16,7 +16,9 @@ import {
   Waves,
   X,
 } from 'lucide-react';
+import type { PerceptionInput } from './perception/types';
 import { useCameraFeed } from './perception/useCameraFeed';
+import { useFaceTracker } from './perception/useFaceTracker';
 import { useFloatingWindow } from './perception/useFloatingWindow';
 import { CompanionStage } from './rig/CompanionStage';
 import {
@@ -56,8 +58,17 @@ export default function App() {
 
   const { camera, enableCamera, disableCamera } = useCameraFeed();
   const floating = useFloatingWindow();
+  const cameraPerceptionRef = useRef<PerceptionInput | null>(null);
 
-  const { frame, snapshot, pushMemory, triggerBlink, resetSim, interactCharacter } = useCompanionSim(
+  const {
+    frame,
+    snapshot,
+    pushMemory,
+    triggerBlink,
+    resetSim,
+    interactCharacter,
+    handlePerceptionEvents,
+  } = useCompanionSim(
     stageRef,
     {
       expression,
@@ -72,6 +83,14 @@ export default function App() {
       sliders,
     },
     floating.pipWindow,
+    cameraPerceptionRef,
+  );
+
+  const tracker = useFaceTracker(
+    videoRef,
+    camera.kind === 'active',
+    handlePerceptionEvents,
+    cameraPerceptionRef,
   );
 
   useEffect(() => {
@@ -146,7 +165,13 @@ export default function App() {
         : frame.blink > 0.35
           ? 'Blinking'
           : camera.kind === 'active'
-            ? 'Camera ready'
+            ? tracker.status === 'loading'
+              ? 'Loading face tracker'
+              : tracker.status === 'error'
+                ? 'Tracker error'
+                : tracker.facePresent
+                  ? 'Watching you'
+                  : 'Looking for you'
             : follow
               ? 'With you'
               : 'Resting';
@@ -292,9 +317,11 @@ export default function App() {
           </div>
         </header>
 
-        {(camera.kind === 'error' || floating.error) && (
+        {(camera.kind === 'error' || tracker.error || floating.error) && (
           <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--accent)]/30 bg-[var(--panel)] px-4 py-2 text-xs text-[var(--ink)]">
-            <span>{camera.kind === 'error' ? camera.message : floating.error}</span>
+            <span>
+              {camera.kind === 'error' ? camera.message : (tracker.error ?? floating.error)}
+            </span>
             {camera.kind === 'error' && (
               <button
                 type="button"

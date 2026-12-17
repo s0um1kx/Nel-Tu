@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { PerceptionEvent, PerceptionInput } from '../perception/types';
 import {
   BRAIN_DEFAULT,
   DEFAULT_SLIDERS,
@@ -51,6 +52,7 @@ export function useCompanionSim(
   stageRef: React.MutableRefObject<HTMLDivElement | null>,
   controls: CompanionControls,
   animWindow: Window | null = null,
+  cameraPerceptionRef?: React.MutableRefObject<PerceptionInput | null>,
 ) {
   const [frame, setFrame] = useState<Frame>(FRAME0);
   const [snapshot, setSnapshot] = useState<Snapshot>(() => ({
@@ -149,6 +151,32 @@ export function useCompanionSim(
 
   const triggerBlink = () => {
     blinkStartRef.current = performance.now();
+  };
+
+  const handlePerceptionEvents = (events: PerceptionEvent[]) => {
+    const now = performance.now();
+    const brain = brainRef.current;
+    const sim = simRef.current;
+    for (const ev of events) {
+      if (ev.event === 'user_present') {
+        pushMemory('Camera spotted you', 5000);
+        sim.forceGazeAt = now;
+      } else if (ev.event === 'user_returned') {
+        pushMemory('User returned', 2000);
+        brain.energy = clamp(brain.energy + 0.08, 0, 1);
+        brain.attention = clamp(brain.attention + 0.15, 0, 1);
+        sim.microHappyUntil = now + 1500;
+        sim.forceGazeAt = now;
+      } else if (ev.event === 'user_left') {
+        pushMemory('User left view', 3000);
+      } else if (ev.event === 'second_person') {
+        pushMemory('Second person entered', 6000);
+        sim.browRaiseUntil = now + 1100;
+        sim.forceGazeAt = now;
+        sim.lookAwayUntil = 0;
+        brain.attention = clamp(brain.attention + 0.25, 0, 1);
+      }
+    }
   };
 
   // Track pointer across the window so clicking controls on the right does not mark the user away.
@@ -283,6 +311,29 @@ export function useCompanionSim(
       const s = controlsRef.current;
       const p = pointerRef.current;
       const brain = brainRef.current;
+      const cam = s.cameraActive ? cameraPerceptionRef?.current ?? null : null;
+      if (cam && !s.simulateAway) {
+        p.hasBeen = true;
+        if (cam.present) {
+          p.present = true;
+          p.absentSince = 0;
+          p.longSilenceFlagged = false;
+          p.lastMoveAt = now;
+          const camBlend = 1 - Math.exp(-dt / 90);
+          p.gazeX = lerp(p.gazeX, cam.gazeX, camBlend);
+          p.gazeY = lerp(p.gazeY, cam.gazeY, camBlend);
+          p.dist = cam.proximity > 0.34 ? 0.35 : cam.proximity > 0.16 ? 0.75 : 1.3;
+          if (cam.proximity > 0.34) {
+            sim.blushPulse = Math.max(sim.blushPulse, 0.8);
+            pushMemory('User leaned close', 5000);
+          }
+        } else {
+          if (p.present) {
+            p.present = false;
+            p.absentSince = now;
+          }
+        }
+      }
       const absent = s.simulateAway || (p.hasBeen && !p.present);
       const absentFor = absent ? now - p.absentSince : 0;
 
@@ -647,5 +698,14 @@ export function useCompanionSim(
     pushMemory('Character tapped', 2000);
   };
 
-  return { frame, snapshot, pushMemory, triggerBlink, resetSim, interactCharacter, defaultSliders: DEFAULT_SLIDERS };
+  return {
+    frame,
+    snapshot,
+    pushMemory,
+    triggerBlink,
+    resetSim,
+    interactCharacter,
+    handlePerceptionEvents,
+    defaultSliders: DEFAULT_SLIDERS,
+  };
 }
