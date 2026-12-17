@@ -132,9 +132,12 @@ export function useCompanionSim(
     nodStart: -Infinity,
     nextBackchannelAt: 0,
     backchannelUntil: 0,
+    // perception reactions
     suddenUntil: 0,
     browRaiseUntil: 0,
     microHappyUntil: 0,
+    waveSmileUntil: 0,
+    waveNodStart: -Infinity,
     blushPulse: 0,
     lastSnapshotAt: 0,
   });
@@ -176,14 +179,17 @@ export function useCompanionSim(
         sim.lookAwayUntil = 0;
         brain.attention = clamp(brain.attention + 0.25, 0, 1);
       } else if (ev.event === 'hand_wave') {
-        // Bust rig has no arms, so wave back with a playful head tilt, smile, and brow lift.
+        // Bust rig has no arms, so wave back with a bounded head tilt, nod bounce, smile, and brow lift.
+        const motionScale = controlsRef.current.sliders.headMotion;
         const tiltSign = sim.headAngle >= 0 ? -1 : 1;
-        sim.burstTarget = 0.048 * tiltSign;
-        sim.burstUntil = now + 950;
-        sim.headVel += 0.25 * tiltSign;
+        sim.burstTarget = 0.036 * tiltSign;
+        sim.burstUntil = now + 1100;
+        sim.headVel += 0.12 * tiltSign * motionScale;
+        sim.waveNodStart = now;
         sim.microHappyUntil = now + 1800;
-        sim.browRaiseUntil = now + 750;
-        sim.blushPulse = Math.max(sim.blushPulse, 0.65);
+        sim.waveSmileUntil = now + 1400;
+        sim.browRaiseUntil = now + 700;
+        sim.blushPulse = Math.max(sim.blushPulse, 0.55);
         sim.forceGazeAt = now;
         brain.affection = clamp(brain.affection + 0.05, 0, 1);
         brain.attention = clamp(brain.attention + 0.2, 0, 1);
@@ -405,7 +411,7 @@ export function useCompanionSim(
       const modeAmp = s.mode === 'Idle' ? idleAmp : Math.max(idleAmp, 0.7);
 
       const preset = PRESETS[s.expression];
-      const micro = now < sim.microHappyUntil ? 0.55 : 0;
+      const micro = now < sim.microHappyUntil ? 0.72 : 0;
       const eff = (
         key:
           | 'irisX'
@@ -555,10 +561,15 @@ export function useCompanionSim(
             ? 1 - smooth((breathPhase - 0.38) / 0.47)
             : 0;
 
-      let mouth: Mouth = s.manualMouth ?? preset.mouth;
+      let mouth: Mouth = s.manualMouth ?? (now < sim.waveSmileUntil ? 'E' : preset.mouth);
       let mouthSX = s.manualMouth ? 1 : sim.mouthSX;
       let mouthSY = s.manualMouth ? 1 : sim.mouthSY;
-      let nod = noise(t * 0.41 + 3) * 0.08 * idleAmp;
+      const waveNodElapsed = now - sim.waveNodStart;
+      const waveNod =
+        waveNodElapsed >= 0 && waveNodElapsed < 700
+          ? Math.sin((Math.PI * waveNodElapsed) / 350) * 0.65
+          : 0;
+      let nod = noise(t * 0.41 + 3) * 0.08 * idleAmp + waveNod;
       let browExtra = 0;
       if (now < sim.browRaiseUntil) {
         browExtra -= 6 * clamp((sim.browRaiseUntil - now) / 600, 0, 1);
@@ -697,6 +708,8 @@ export function useCompanionSim(
     sim.headVel = 0;
     sim.blushPulse = 0;
     sim.microHappyUntil = 0;
+    sim.waveSmileUntil = 0;
+    sim.waveNodStart = -Infinity;
     sim.forceGazeAt = performance.now();
     pointerRef.current.present = true;
     pointerRef.current.longSilenceFlagged = false;
@@ -712,11 +725,25 @@ export function useCompanionSim(
     pushMemory('Character tapped', 2000);
   };
 
+  const triggerWave = () => {
+    handlePerceptionEvents([
+      {
+        event: 'hand_wave',
+        face_position: [0.5, 0.45],
+        looking_at_screen: true,
+        second_person: false,
+        hand_wave: true,
+        at: performance.now(),
+      },
+    ]);
+  };
+
   return {
     frame,
     snapshot,
     pushMemory,
     triggerBlink,
+    triggerWave,
     resetSim,
     interactCharacter,
     handlePerceptionEvents,

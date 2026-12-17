@@ -65,6 +65,7 @@ export default function App() {
     snapshot,
     pushMemory,
     triggerBlink,
+    triggerWave,
     resetSim,
     interactCharacter,
     handlePerceptionEvents,
@@ -117,6 +118,8 @@ export default function App() {
         reset();
       } else if (e.key === 's' || e.key === 'S') {
         setStudioOpen((v) => !v);
+      } else if (e.key === 'w' || e.key === 'W') {
+        triggerWave();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -449,14 +452,23 @@ export default function App() {
                 <h2 className="text-xs font-semibold uppercase tracking-[0.18em] text-[var(--muted)]">
                   Rig Studio
                 </h2>
-                <button
-                  type="button"
-                  onClick={reset}
-                  className="flex items-center gap-1 rounded-full border border-[var(--line)] px-2.5 py-1 text-[11px] font-medium text-[var(--muted)] hover:bg-[var(--panel-2)] hover:text-[var(--ink)]"
-                >
-                  <RotateCcw size={11} />
-                  <span>Reset</span>
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={triggerWave}
+                    className="rounded-full border border-[var(--line)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink)] hover:bg-[var(--panel-2)]"
+                  >
+                    Test wave
+                  </button>
+                  <button
+                    type="button"
+                    onClick={reset}
+                    className="flex items-center gap-1 rounded-full border border-[var(--line)] px-2.5 py-1 text-[11px] font-medium text-[var(--muted)] hover:bg-[var(--panel-2)] hover:text-[var(--ink)]"
+                  >
+                    <RotateCcw size={11} />
+                    <span>Reset</span>
+                  </button>
+                </div>
               </div>
 
               <div>
@@ -687,7 +699,7 @@ export default function App() {
               )}
 
               <p className="mono mt-auto pt-4 text-[10px] text-[var(--muted)] opacity-75">
-                1-6 expressions · Space blink · S studio · R reset
+                1-6 expressions · W wave · Space blink · S studio · R reset
               </p>
             </aside>
           )}
