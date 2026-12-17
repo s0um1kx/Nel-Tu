@@ -13,17 +13,20 @@ import {
   MousePointer2,
   PictureInPicture2,
   RotateCcw,
+  Send,
   SlidersHorizontal,
   Sparkles,
   Volume2,
   Waves,
   X,
 } from 'lucide-react';
+import type { BrainProvider, BrainResponse, ChatTurn } from './brain/actionPlan';
 import type { PerceptionInput } from './perception/types';
 import { useCameraFeed } from './perception/useCameraFeed';
 import { useFaceTracker } from './perception/useFaceTracker';
 import { useFloatingWindow } from './perception/useFloatingWindow';
 import { useMicrophoneVad } from './voice/useMicrophoneVad';
+import { useSpeechInput } from './voice/useSpeechInput';
 import { useVoicePlayer } from './voice/useVoicePlayer';
 import { CompanionStage } from './rig/CompanionStage';
 import {
@@ -66,9 +69,14 @@ export default function App() {
   const [sliders, setSliders] = useState<Sliders>({ ...DEFAULT_SLIDERS });
   const [studioOpen, setStudioOpen] = useState(false);
   const [tab, setTab] = useState<InspectorTab>('controls');
+  const [thinking, setThinking] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [reply, setReply] = useState<{ text: string; source: BrainProvider } | null>(null);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const historyRef = useRef<ChatTurn[]>([]);
+  const abortRef = useRef<AbortController | null>(null);
 
   const { camera, enableCamera, disableCamera } = useCameraFeed();
   const floating = useFloatingWindow();
@@ -84,6 +92,7 @@ export default function App() {
     pushMemory,
     triggerBlink,
     triggerWave,
+    applyActionPlan,
     resetSim,
     interactCharacter,
     handlePerceptionEvents,
@@ -99,6 +108,7 @@ export default function App() {
       simulateAway,
       cameraActive: camera.kind === 'active',
       floating: floating.kind !== 'off',
+      thinking,
       sliders,
     },
     floating.pipWindow,
@@ -111,6 +121,11 @@ export default function App() {
 
   const micVad = useMicrophoneVad({
     onSpeechStart: () => {
+      if (abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
+        setThinking(false);
+      }
       if (voice.speakingRef.current) {
         voice.stop();
         pushMemory('Interrupted speech', 1000);
@@ -124,6 +139,72 @@ export default function App() {
       setMode((curr) => (curr === 'Listening' ? 'Idle' : curr));
     },
   });
+
+  const sendMessage = async (rawText: string) => {
+    const text = rawText.trim();
+    if (!text) return;
+    setDraft('');
+    voice.stop();
+    if (abortRef.current) abortRef.current.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    setThinking(true);
+    setManualMouth(null);
+    setMode('Idle');
+    pushMemory(`User: ${text.slice(0, 36)}`, 500);
+
+    try {
+      const resp = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: ctrl.signal,
+        body: JSON.stringify({
+          text,
+          history: historyRef.current.slice(-6),
+          context: {
+            mood: snapshot.mood,
+            energy: snapshot.energy,
+            affection: snapshot.affection,
+            present: snapshot.present,
+            expression,
+            recentEvents: snapshot.memory.map((m) => m.label),
+          },
+        }),
+      });
+      if (!resp.ok) throw new Error(`Chat HTTP ${resp.status}`);
+      const data = (await resp.json()) as BrainResponse;
+      if (ctrl.signal.aborted) return;
+
+      historyRef.current = [
+        ...historyRef.current.slice(-8),
+        { role: 'user', text },
+        { role: 'assistant', text: data.plan.say },
+      ];
+      setThinking(false);
+      setExpression(data.plan.emotion);
+      applyActionPlan(data.plan);
+      setReply({ text: data.plan.say, source: data.source });
+      setMode('Talking');
+      voice.speakText(data.plan.say, data.plan.emotion);
+    } catch (err) {
+      if (ctrl.signal.aborted) return;
+      setThinking(false);
+      setReply({
+        text: err instanceof Error ? err.message : 'Could not reach brain relay.',
+        source: 'local-fallback',
+      });
+    } finally {
+      if (abortRef.current === ctrl) abortRef.current = null;
+    }
+  };
+
+  const speechInput = useSpeechInput(
+    micVad.mic.kind === 'active',
+    voice.speaking || thinking,
+    (spoken) => {
+      void sendMessage(spoken);
+    },
+  );
 
   const tracker = useFaceTracker(
     videoRef,
@@ -201,7 +282,11 @@ export default function App() {
   };
 
   const reset = () => {
+    if (abortRef.current) abortRef.current.abort();
     voice.stop();
+    setThinking(false);
+    setReply(null);
+    historyRef.current = [];
     setExpression('Neutral');
     setMode('Idle');
     setManualMouth(null);
@@ -215,9 +300,11 @@ export default function App() {
 
   const status = simulateAway
     ? 'Away'
-    : micVad.userSpeaking
-      ? 'Hearing you'
-      : voice.speaking
+    : thinking
+      ? 'Thinking'
+      : micVad.userSpeaking
+        ? 'Hearing you'
+        : voice.speaking
         ? 'Speaking'
         : floating.kind !== 'off'
           ? 'Floating'
@@ -333,69 +420,67 @@ export default function App() {
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               disabled={cameraBusy}
               onClick={() => (cameraActive ? disableCamera() : void enableCamera())}
-              className={`flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ${
+              className={`flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
                 cameraActive
                   ? 'border-[var(--mint)]/45 bg-[var(--mint)]/15 text-[var(--mint)]'
                   : 'border-[var(--line)] bg-[var(--panel)] text-[var(--ink)] hover:bg-[var(--panel-2)]'
               }`}
             >
               {cameraActive ? <Camera size={14} /> : <CameraOff size={14} />}
-              <span>
-                {cameraBusy ? 'Requesting camera...' : cameraActive ? 'Camera on' : 'Enable camera'}
-              </span>
+              <span>{cameraBusy ? 'Starting...' : cameraActive ? 'Camera on' : 'Camera'}</span>
             </button>
 
             <button
               type="button"
               disabled={micBusy}
               onClick={() => (micActive ? micVad.disableMic() : void micVad.enableMic())}
-              className={`flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ${
+              className={`flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
                 micActive
                   ? 'border-[var(--mint)]/45 bg-[var(--mint)]/15 text-[var(--mint)]'
                   : 'border-[var(--line)] bg-[var(--panel)] text-[var(--ink)] hover:bg-[var(--panel-2)]'
               }`}
             >
               {micActive ? <Mic size={14} /> : <MicOff size={14} />}
-              <span>{micBusy ? 'Requesting mic...' : micActive ? 'Mic on' : 'Enable mic'}</span>
+              <span>{micBusy ? 'Starting...' : micActive ? 'Mic on' : 'Mic'}</span>
             </button>
 
             <button
               type="button"
               onClick={toggleVoiceSample}
-              className={`flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ${
+              className={`flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
                 voice.speaking
                   ? 'border-[var(--accent)]/50 bg-[var(--accent)]/15 text-[var(--accent)]'
                   : 'border-[var(--line)] bg-[var(--panel)] text-[var(--ink)] hover:bg-[var(--panel-2)]'
               }`}
             >
               <Volume2 size={14} />
-              <span>{voice.speaking ? 'Stop voice' : 'Test voice'}</span>
+              <span>{voice.speaking ? 'Stop' : 'Voice'}</span>
             </button>
 
             <button
               type="button"
               onClick={() => (floating.kind !== 'off' ? floating.closeFloat() : void floating.openFloat())}
               title="Open an always-on-top mini companion window above other tabs and apps"
-              className={`flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ${
+              className={`flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
                 floating.kind !== 'off'
                   ? 'border-[var(--accent)]/50 bg-[var(--accent)]/15 text-[var(--accent)]'
                   : 'border-[var(--line)] bg-[var(--panel)] text-[var(--ink)] hover:bg-[var(--panel-2)]'
               }`}
             >
               <PictureInPicture2 size={14} />
-              <span>{floating.kind !== 'off' ? 'Dock back' : 'Float window'}</span>
+              <span>{floating.kind !== 'off' ? 'Dock' : 'Float'}</span>
             </button>
 
             <button
               type="button"
               onClick={() => setStudioOpen((v) => !v)}
               aria-expanded={studioOpen}
-              className={`flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ${
+              className={`flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
                 studioOpen
                   ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]'
                   : 'border-[var(--line)] bg-[var(--panel)] text-[var(--muted)] hover:bg-[var(--panel-2)] hover:text-[var(--ink)]'
@@ -496,40 +581,85 @@ export default function App() {
             </div>
 
             {!studioOpen && floating.kind === 'off' && (
-              <div className="absolute bottom-3.5 left-1/2 z-10 flex w-max max-w-[calc(100%-2rem)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-full border border-[var(--line)] bg-black/55 px-2.5 py-1.5 backdrop-blur-md">
-                {EXPRESSIONS.map((name) => (
+              <div className="absolute bottom-3.5 left-1/2 z-10 flex w-max max-w-[calc(100%-2rem)] -translate-x-1/2 flex-col items-center gap-2">
+                {(reply || speechInput.interim) && (
+                  <div className="flex max-w-[560px] items-center gap-2 rounded-2xl border border-[var(--line)] bg-black/65 px-3.5 py-2 text-xs text-[var(--ink)] backdrop-blur-md">
+                    {speechInput.interim ? (
+                      <span className="italic text-[var(--mint)]">{speechInput.interim}</span>
+                    ) : reply ? (
+                      <>
+                        <span className="mono shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-[9px] uppercase tracking-[0.14em] text-[var(--muted)]">
+                          {reply.source === 'local-fallback' ? 'local' : reply.source}
+                        </span>
+                        <span>{reply.text}</span>
+                      </>
+                    ) : null}
+                  </div>
+                )}
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void sendMessage(draft);
+                  }}
+                  className="flex w-full max-w-[520px] items-center gap-1.5 rounded-full border border-[var(--line)] bg-black/60 px-3 py-1 backdrop-blur-md"
+                >
+                  <input
+                    type="text"
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                    placeholder={
+                      micActive && speechInput.supported
+                        ? 'Speak or type a message...'
+                        : 'Say something to Nel-Tu...'
+                    }
+                    className="min-w-0 flex-1 bg-transparent py-1 text-xs text-[var(--ink)] placeholder:text-[var(--muted)] focus:outline-none"
+                  />
                   <button
-                    key={name}
-                    type="button"
-                    onClick={() => pickExpression(name)}
-                    aria-pressed={expression === name}
-                    className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
-                      expression === name
-                        ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
-                        : 'text-[var(--muted)] hover:bg-white/10 hover:text-[var(--ink)]'
-                    }`}
+                    type="submit"
+                    disabled={!draft.trim() || thinking}
+                    aria-label="Send message"
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-ink)] transition-opacity disabled:opacity-40"
                   >
-                    {name}
+                    <Send size={13} />
                   </button>
-                ))}
-                <span className="hidden h-4 w-px bg-[var(--line)] sm:inline-block" />
-                {MODES.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => pickMode(m.id)}
-                    aria-pressed={mode === m.id}
-                    title={m.id}
-                    className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
-                      mode === m.id
-                        ? 'bg-[var(--mint)]/20 text-[var(--mint)]'
-                        : 'text-[var(--muted)] hover:bg-white/10 hover:text-[var(--ink)]'
-                    }`}
-                  >
-                    {m.icon}
-                    <span className="hidden md:inline">{m.id}</span>
-                  </button>
-                ))}
+                </form>
+
+                <div className="flex flex-wrap items-center justify-center gap-1 rounded-full border border-[var(--line)] bg-black/55 px-2.5 py-1.5 backdrop-blur-md">
+                  {EXPRESSIONS.map((name) => (
+                    <button
+                      key={name}
+                      type="button"
+                      onClick={() => pickExpression(name)}
+                      aria-pressed={expression === name}
+                      className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                        expression === name
+                          ? 'bg-[var(--accent)] text-[var(--accent-ink)]'
+                          : 'text-[var(--muted)] hover:bg-white/10 hover:text-[var(--ink)]'
+                      }`}
+                    >
+                      {name}
+                    </button>
+                  ))}
+                  <span className="hidden h-4 w-px bg-[var(--line)] sm:inline-block" />
+                  {MODES.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => pickMode(m.id)}
+                      aria-pressed={mode === m.id}
+                      title={m.id}
+                      className={`flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
+                        mode === m.id
+                          ? 'bg-[var(--mint)]/20 text-[var(--mint)]'
+                          : 'text-[var(--muted)] hover:bg-white/10 hover:text-[var(--ink)]'
+                      }`}
+                    >
+                      {m.icon}
+                      <span className="hidden md:inline">{m.id}</span>
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
           </section>

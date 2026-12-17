@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PerceptionEvent, PerceptionInput } from '../perception/types';
 import { mapVolumeToMouth } from '../voice/audioMapper';
+import type { ActionPlan } from '../voice/types';
 import {
   BRAIN_DEFAULT,
   DEFAULT_SLIDERS,
@@ -46,6 +47,7 @@ export interface CompanionControls {
   simulateAway: boolean;
   cameraActive: boolean;
   floating: boolean;
+  thinking: boolean;
   sliders: Sliders;
 }
 
@@ -145,6 +147,10 @@ export function useCompanionSim(
     microHappyUntil: 0,
     waveSmileUntil: 0,
     waveNodStart: -Infinity,
+    actionGazeUntil: 0,
+    actionGazeX: 0,
+    actionGazeY: 0,
+    lastThinking: false,
     blushPulse: 0,
     lastSnapshotAt: 0,
   });
@@ -412,6 +418,10 @@ export function useCompanionSim(
         sim.lastExpr = s.expression;
         sim.forceGazeAt = now + 60;
       }
+      if (sim.lastThinking !== s.thinking) {
+        sim.lastThinking = s.thinking;
+        sim.forceGazeAt = now;
+      }
 
       sim.idleAmp = lerp(sim.idleAmp, s.naturalIdle ? 1 : 0, 1 - Math.exp(-dt / 220));
       const idleAmp = sim.idleAmp;
@@ -465,6 +475,12 @@ export function useCompanionSim(
       const userBase = s.follow && p.present ? { x: p.gazeX, y: p.gazeY } : { x: 0, y: 0 };
 
       const chooseBase = (): { x: number; y: number; away: boolean } => {
+        if (s.thinking) {
+          return { x: 9, y: -3, away: true };
+        }
+        if (now < sim.actionGazeUntil) {
+          return { x: sim.actionGazeX, y: sim.actionGazeY, away: true };
+        }
         if (absent && idleAmp > 0.05) {
           sim.searchSide *= -1;
           return { x: 11 * sim.searchSide, y: rand(-1, 3), away: false };
@@ -547,7 +563,7 @@ export function useCompanionSim(
         sim.burstUntil = now + rand(800, 1600);
         sim.nextBurstAt = now + rand(4000, 9000);
       }
-      const burst = now < sim.burstUntil ? sim.burstTarget : 0;
+      const burst = s.thinking ? 0.022 : now < sim.burstUntil ? sim.burstTarget : 0;
       const headTarget =
         (noise(t * 0.5) * 0.012 + burst + noise(t * 0.23 + 9) * 0.006) *
         s.sliders.headMotion *
@@ -577,7 +593,7 @@ export function useCompanionSim(
           ? Math.sin((Math.PI * waveNodElapsed) / 350) * 0.65
           : 0;
       let nod = noise(t * 0.41 + 3) * 0.08 * idleAmp + waveNod;
-      let browExtra = 0;
+      let browExtra = s.thinking ? -2.5 : 0;
       if (now < sim.browRaiseUntil) {
         browExtra -= 6 * clamp((sim.browRaiseUntil - now) / 600, 0, 1);
       }
@@ -753,12 +769,61 @@ export function useCompanionSim(
     ]);
   };
 
+  const applyActionPlan = (plan: ActionPlan) => {
+    const now = performance.now();
+    const sim = simRef.current;
+    const brain = brainRef.current;
+    const motionScale = controlsRef.current.sliders.headMotion;
+
+    if (Math.abs(plan.headTilt) > 0.05) {
+      sim.burstTarget = clamp(plan.headTilt, -1, 1) * 0.035;
+      sim.burstUntil = now + 1200;
+      sim.headVel += clamp(plan.headTilt, -1, 1) * 0.08 * motionScale;
+    }
+
+    if (plan.gaze === 'away') {
+      sim.actionGazeX = Math.random() < 0.5 ? -9 : 9;
+      sim.actionGazeY = -1;
+      sim.actionGazeUntil = now + 1500;
+    } else if (plan.gaze === 'down') {
+      sim.actionGazeX = -4;
+      sim.actionGazeY = 6;
+      sim.actionGazeUntil = now + 1600;
+    } else {
+      sim.actionGazeUntil = 0;
+    }
+    sim.forceGazeAt = now;
+
+    if (plan.gesture === 'small_wave') {
+      sim.waveNodStart = now;
+      sim.browRaiseUntil = now + 650;
+      triggerBlink();
+    } else if (plan.gesture === 'nod') {
+      sim.waveNodStart = now;
+    }
+
+    if (plan.moodChange === 'happier') {
+      brain.mood = clamp(brain.mood + 0.14, -1, 1);
+      brain.affection = clamp(brain.affection + 0.04, 0, 1);
+      sim.blushPulse = Math.max(sim.blushPulse, 0.35);
+    } else if (plan.moodChange === 'annoyed') {
+      brain.mood = clamp(brain.mood - 0.16, -1, 1);
+      brain.affection = clamp(brain.affection - 0.03, 0, 1);
+    } else if (plan.moodChange === 'shy') {
+      brain.affection = clamp(brain.affection + 0.05, 0, 1);
+      sim.blushPulse = Math.max(sim.blushPulse, 0.75);
+    }
+
+    pushMemory(`Replied (${plan.emotion})`, 800);
+  };
+
   return {
     frame,
     snapshot,
     pushMemory,
     triggerBlink,
     triggerWave,
+    applyActionPlan,
     resetSim,
     interactCharacter,
     handlePerceptionEvents,

@@ -3,6 +3,28 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Connect, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import { handleChatApi } from './src/brain/llmRelay';
+
+function companionApiPlugin(rootDir: string): Plugin {
+  const attachApi = (middlewares: Connect.Server) => {
+    middlewares.use((req, res, next) => {
+      if (req.url?.split('?')[0] !== '/api/chat') {
+        next();
+        return;
+      }
+      void handleChatApi(rootDir, req, res);
+    });
+  };
+  return {
+    name: 'companion-brain-api',
+    configureServer(server) {
+      attachApi(server.middlewares);
+    },
+    configurePreviewServer(server) {
+      attachApi(server.middlewares);
+    },
+  };
+}
 
 function mediapipeWasmPlugin(): Plugin {
   const rootDir = path.dirname(fileURLToPath(import.meta.url));
@@ -52,6 +74,9 @@ function mediapipeWasmPlugin(): Plugin {
   };
 }
 
-export default defineConfig({
-  plugins: [react(), mediapipeWasmPlugin()],
+export default defineConfig(() => {
+  const rootDir = path.dirname(fileURLToPath(import.meta.url));
+  return {
+    plugins: [react(), mediapipeWasmPlugin(), companionApiPlugin(rootDir)],
+  };
 });
