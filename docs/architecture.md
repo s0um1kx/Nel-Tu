@@ -1,47 +1,38 @@
 # Architecture overview
 
-Nel-Tu separates the character into two asset sets and one interactive prototype viewer (`App.tsx` inside `Companion+Rig+Tester.tar.gz`).
+Nel-Tu is a standalone React, TypeScript, and WebGL application organized around three boundaries: perception, simulation state, and layered stage rendering.
 
-## Two rig formulations in the repo
+## Module layout
 
-1. Full layer pack (`companion_x5f_bust_x5f_rig/rig_layers/`): 10 separate `1616x1584` layers (`01_back_hair` through `10_mask`) intended for independent per-part transforms (head tilt, body breathing, front/back hair sway, mask bob/tilt) using the normalized pivots in `rig_manifest.json`.
-2. Active tester stack (`App.tsx` in `Companion+Rig+Tester.tar.gz`): composites a flattened base (`00_base.png`) on a WebGL mesh with a painted hair weight map (`hair_weight.png`), then overlays procedural blush, left and right irises (`05_iris_left.png`, `05_iris_right.png`), procedural SVG eyelids, a single brow layer (`06_brow.png`), and one active mouth PNG.
+1. `src/perception/`: Browser webcam capture (`useCameraFeed.ts`), lazy MediaPipe inference (`useFaceTracker.ts`), pure event mappers (`faceMapper.ts`, `waveDetector.ts`), and floating window hosting (`useFloatingWindow.ts`).
+2. `src/rig/useCompanionSim.ts`: Pure `requestAnimationFrame` simulation managing preset blending, gaze saccades, head tilt spring physics, breathing, brain meters, and perception reaction hooks.
+3. `src/rig/CompanionStage.tsx`, `WarpedBase.tsx`, `FaceOverlays.tsx`: Shared rendering pipeline used both inline on the main page and inside the floating Document Picture-in-Picture portal.
 
-In `App.tsx`, the body, shoulders, mask, and face remain static in the wrapper div while only the weighted hair regions in `00_base.png` deform and the facial feature overlays translate, scale, or rotate.
-
-## Runtime loop in `App.tsx`
+## Runtime loop
 
 ```text
-User input (pointermove, expression buttons, mouth buttons, toggles, sliders)
+Inputs (pointermove, optional webcam FaceLandmarker/HandLandmarker, UI controls)
    |
    v
-requestAnimationFrame loop (App.tsx)
-   |-- Exponentially blends preset floats (dt / 95 ms time constant)
-   |-- Smooths pointer followX / followY (dt / 70 ms)
-   |-- Smooths idleAmp (dt / 220 ms)
-   |-- Advances blink curve (0 -> 80 ms close, 80 -> 150 ms hold, 150 -> 270 ms open)
+useCompanionSim (60 fps on active window or floating PiP window)
+   |-- Smooths preset floats per parameter time constant
+   |-- Blends camera gaze or pointer gaze with saccades and microsaccades
+   |-- Updates head tilt spring, breathing phase, and blink curve
+   |-- Updates mood, energy, affection, attention, and memory events
    v
-Stage render (1616:1584 aspect container)
-   |-- WarpedBase (WebGL 48x48 grid + hair_weight.png -> uAmp smoothed by dt / 220 ms)
+CompanionStage (1616:1584 aspect container)
+   |-- WarpedBase (WebGL 48x48 grid + hair/chest/head weight maps)
    |-- Blush (SVG Gaussian blur ellipses)
-   |-- Left & right iris <img> layers (pixel-scaled translate + irisScale)
-   |-- Eyelids (SVG paths clipped to eyeClipL / eyeClipR polygons)
-   |-- Brow <img> layer (translateY + rotate)
-   |-- Active mouth <img> layer (scale(mouthSX, mouthSY))
+   |-- Left and right iris <img> layers
+   |-- Eyelids (gradient SVG paths clipped to eye polygons)
+   |-- Brows (cel-shaded SVG paths; left brow clipped below skull teeth)
+   |-- MouthStack (6 pre-mounted mouth <img> layers toggled by opacity)
 ```
 
-## Planned boundary for perception
+## Cross-tab and desktop presence
 
-Right now, `App.tsx` is purely manual and pointer-driven. There is no perception module in the codebase. When perception is added later, it sits upstream of the rig parameter state rather than inside the renderer:
+When the user clicks `Float window`, `useFloatingWindow.ts` requests a Document Picture-in-Picture window in Chromium browsers or opens a popup fallback. `CompanionStage` portals into that window and both `WarpedBase` and `useCompanionSim` schedule `requestAnimationFrame` on the floating window so animations continue smoothly while the main tab stays open in the background for camera capture.
 
-```text
-[Planned: Camera / Mic / Chat Context]
-   |  (face presence, gaze vector, head pose, audio amplitude/visemes, sentiment)
-   v
-[Planned: Trigger & State Mapper]
-   |  maps signals to expression presets, pupil offsets, blink/gaze targets, mouth viseme
-   v
-[Implemented: Rig Frame Blender & WebGL/SVG Stage in App.tsx]
-```
+## Planned voice boundary
 
-Keeping perception separate from `App.tsx` means any future tracker (such as browser MediaPipe or server-side audio visemes) only needs to feed the same target fields (`expression`, `followX`/`followY`, `mouth`, `talking`, `eyelid`).
+Microphone capture, VAD, speech-to-text, LLM structured action plans, and TTS audio lip sync are not implemented yet. When added, they feed `expression`, `mode`, `manualMouth`, and perception events into `useCompanionSim` without modifying `WarpedBase` or `FaceOverlays`.

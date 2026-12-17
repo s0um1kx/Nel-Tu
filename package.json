@@ -8,7 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "node --test src/perception/faceMapper.test.ts"
+    "test": "node --test src/perception/*.test.ts"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.4.0",

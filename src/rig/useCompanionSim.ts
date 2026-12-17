@@ -175,6 +175,20 @@ export function useCompanionSim(
         sim.forceGazeAt = now;
         sim.lookAwayUntil = 0;
         brain.attention = clamp(brain.attention + 0.25, 0, 1);
+      } else if (ev.event === 'hand_wave') {
+        // Bust rig has no arms, so wave back with a playful head tilt, smile, and brow lift.
+        const tiltSign = sim.headAngle >= 0 ? -1 : 1;
+        sim.burstTarget = 0.048 * tiltSign;
+        sim.burstUntil = now + 950;
+        sim.headVel += 0.25 * tiltSign;
+        sim.microHappyUntil = now + 1800;
+        sim.browRaiseUntil = now + 750;
+        sim.blushPulse = Math.max(sim.blushPulse, 0.65);
+        sim.forceGazeAt = now;
+        brain.affection = clamp(brain.affection + 0.05, 0, 1);
+        brain.attention = clamp(brain.attention + 0.2, 0, 1);
+        triggerBlink();
+        pushMemory('User waved', 2500);
       }
     }
   };
