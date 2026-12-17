@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  BellOff,
   Brain,
   Camera,
   CameraOff,
@@ -16,11 +17,27 @@ import {
   Send,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   Volume2,
   Waves,
   X,
 } from 'lucide-react';
 import type { BrainProvider, BrainResponse, ChatTurn } from './brain/actionPlan';
+import {
+  appendEpisode,
+  appendShortTermEvent,
+  appendSpokenLine,
+  clearMemoryStorage,
+  deleteMemoryById,
+  episodeFromEvent,
+  extractFactsFromUserText,
+  getUserName,
+  loadMemoryStore,
+  mergeFacts,
+  saveMemoryStore,
+  summarizeMemory,
+  type CompanionMemoryStore,
+} from './brain/companionMemory';
 import {
   evaluateInitiative,
   INITIAL_INITIATIVE_STATE,
@@ -79,6 +96,9 @@ export default function App() {
   const [thinking, setThinking] = useState(false);
   const [draft, setDraft] = useState('');
   const [reply, setReply] = useState<{ text: string; source: BrainProvider } | null>(null);
+  const [quietMode, setQuietMode] = useState(false);
+  const [hideSelfView, setHideSelfView] = useState(false);
+  const [memoryStore, setMemoryStore] = useState<CompanionMemoryStore>(() => loadMemoryStore());
 
   const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -93,6 +113,18 @@ export default function App() {
   const lastDecisionRef = useRef<InitiativeDecision | null>(null);
   const lastActivityAtRef = useRef<number>(performance.now());
   const userSpeakingRef = useRef(false);
+  const quietModeRef = useRef(quietMode);
+  quietModeRef.current = quietMode;
+  const memoryStoreRef = useRef(memoryStore);
+  memoryStoreRef.current = memoryStore;
+
+  const commitMemory = (updater: (prev: CompanionMemoryStore) => CompanionMemoryStore) => {
+    const next = updater(memoryStoreRef.current);
+    memoryStoreRef.current = next;
+    saveMemoryStore(next);
+    setMemoryStore(next);
+    return next;
+  };
 
   const voice = useVoicePlayer(() => {
     setMode((curr) => (curr === 'Talking' ? 'Idle' : curr));
@@ -166,7 +198,7 @@ export default function App() {
           signals: trackerSignalsBox.current?.current ?? INITIAL_SIGNALS,
           brain: snapshotRef.current,
           userSpeaking: userSpeakingRef.current,
-          quietMode: false,
+          quietMode: quietModeRef.current,
           now: ev.startedAt || performance.now(),
         },
         initiativeStateRef.current,
@@ -179,6 +211,12 @@ export default function App() {
         if (decision.reaction.emotion) {
           setExpression(decision.reaction.emotion);
         }
+        const episode = episodeFromEvent(ev);
+        commitMemory((prev) => {
+          let updated = appendShortTermEvent(prev, decision.reaction.reasonLabel);
+          if (episode) updated = appendEpisode(updated, episode);
+          return updated;
+        });
       }
     }
   };
@@ -187,6 +225,16 @@ export default function App() {
     const text = rawText.trim();
     if (!text) return;
     lastActivityAtRef.current = performance.now();
+    const extractedFacts = extractFactsFromUserText(text, Date.now());
+    const nextMem = commitMemory((prev) => {
+      let updated = appendShortTermEvent(prev, `User: ${text.slice(0, 36)}`);
+      if (extractedFacts.length > 0) {
+        updated = { ...updated, facts: mergeFacts(updated.facts, extractedFacts) };
+      }
+      return updated;
+    });
+    const memorySummary = summarizeMemory(nextMem, text);
+    const userName = getUserName(nextMem);
     setDraft('');
     voice.stop();
     if (abortRef.current) abortRef.current.abort();
@@ -218,6 +266,8 @@ export default function App() {
             secondPerson: Boolean(cameraPerceptionRef.current?.secondPerson),
             expression,
             recentEvents: snapshot.memory.map((m) => m.label),
+            memorySummary: memorySummary || undefined,
+            userName,
           },
         }),
       });
@@ -230,6 +280,7 @@ export default function App() {
         { role: 'user', text },
         { role: 'assistant', text: data.plan.say },
       ];
+      commitMemory((prev) => appendSpokenLine(prev, data.plan.say));
       setThinking(false);
       setExpression(data.plan.emotion);
       applyActionPlan(data.plan);
@@ -554,6 +605,27 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => {
+                setQuietMode((v) => {
+                  const next = !v;
+                  pushMemory(next ? 'Quiet mode on' : 'Quiet mode off');
+                  return next;
+                });
+              }}
+              aria-pressed={quietMode}
+              title="Quiet mode: nonverbal reactions only, no initiated speech"
+              className={`flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+                quietMode
+                  ? 'border-[var(--accent)]/50 bg-[var(--accent)]/15 text-[var(--accent)]'
+                  : 'border-[var(--line)] bg-[var(--panel)] text-[var(--ink)] hover:bg-[var(--panel-2)]'
+              }`}
+            >
+              <BellOff size={14} />
+              <span>{quietMode ? 'Quiet on' : 'Quiet'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setStudioOpen((v) => !v)}
               aria-expanded={studioOpen}
               className={`flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
@@ -646,13 +718,26 @@ export default function App() {
                 ref={videoRef}
                 muted
                 playsInline
-                className="block h-[72px] w-[96px] -scale-x-100 object-cover"
+                className={
+                  hideSelfView
+                    ? 'pointer-events-none h-0 w-0 opacity-0'
+                    : 'block h-[72px] w-[96px] -scale-x-100 object-cover'
+                }
               />
-              <div className="flex items-center justify-center gap-1.5 bg-black/65 px-2 py-0.5">
-                <span className="h-1.5 w-1.5 rounded-full bg-[var(--mint)]" />
-                <span className="mono text-[9px] uppercase tracking-[0.14em] text-[var(--mint)]">
-                  Local only
+              <div className="flex items-center justify-between gap-2 bg-black/65 px-2 py-0.5">
+                <span className="flex items-center gap-1.5">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--mint)]" />
+                  <span className="mono text-[9px] uppercase tracking-[0.14em] text-[var(--mint)]">
+                    {hideSelfView ? 'Preview hidden · Local' : 'Local only'}
+                  </span>
                 </span>
+                <button
+                  type="button"
+                  onClick={() => setHideSelfView((v) => !v)}
+                  className="mono text-[9px] uppercase tracking-[0.12em] text-[var(--muted)] hover:text-[var(--ink)]"
+                >
+                  {hideSelfView ? 'Show' : 'Hide'}
+                </button>
               </div>
             </div>
 
@@ -991,6 +1076,62 @@ export default function App() {
                         </li>
                       ))}
                     </ul>
+                  </div>
+
+                  <div className="space-y-2 border-t border-[var(--line)] pt-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="mono text-[10px] uppercase tracking-[0.18em] text-[var(--muted)]">
+                        Saved memory ({memoryStore.facts.length + memoryStore.episodes.length})
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const cleared = clearMemoryStorage();
+                          memoryStoreRef.current = cleared;
+                          setMemoryStore(cleared);
+                          pushMemory('Memory deleted');
+                        }}
+                        className="flex items-center gap-1 rounded-full border border-[var(--line)] px-2.5 py-0.5 text-[10px] font-medium text-[var(--accent)] hover:bg-[var(--panel-2)]"
+                      >
+                        <Trash2 size={10} />
+                        <span>Delete memory</span>
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-[var(--muted)]">
+                      Video and audio are processed on device, never recorded or uploaded as raw streams.
+                    </p>
+                    {memoryStore.facts.length === 0 && memoryStore.episodes.length === 0 ? (
+                      <p className="text-xs italic text-[var(--muted)]">No saved facts or episodes yet.</p>
+                    ) : (
+                      <ul className="divide-y divide-[var(--line)]">
+                        {memoryStore.facts.map((fact) => (
+                          <li key={fact.id} className="flex items-center justify-between gap-2 py-1.5">
+                            <span className="text-xs text-[var(--ink)]">{fact.fact}</span>
+                            <button
+                              type="button"
+                              aria-label={`Delete ${fact.fact}`}
+                              onClick={() => commitMemory((prev) => deleteMemoryById(prev, fact.id))}
+                              className="text-[var(--muted)] hover:text-[var(--accent)]"
+                            >
+                              <X size={12} />
+                            </button>
+                          </li>
+                        ))}
+                        {memoryStore.episodes.slice(-5).reverse().map((ep) => (
+                          <li key={ep.id} className="flex items-center justify-between gap-2 py-1.5">
+                            <span className="text-xs text-[var(--muted)]">{ep.summary}</span>
+                            <button
+                              type="button"
+                              aria-label={`Delete ${ep.summary}`}
+                              onClick={() => commitMemory((prev) => deleteMemoryById(prev, ep.id))}
+                              className="text-[var(--muted)] hover:text-[var(--accent)]"
+                            >
+                              <X size={12} />
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
                 </div>
               )}

@@ -16,6 +16,8 @@ export interface BrainContext {
   secondPerson?: boolean;
   expression: ExprName;
   recentEvents: string[];
+  memorySummary?: string;
+  userName?: string;
 }
 
 export interface BrainRequest {
@@ -144,6 +146,7 @@ export function buildCompanionSystemPrompt(context: BrainContext, hasImage = fal
     'Keep "say" natural for spoken voice: 1 to 2 short sentences, no markdown, no stage directions, no emojis.',
     visionRule,
     `Current state: mood=${context.mood.toFixed(2)}, energy=${Math.round(context.energy * 100)}%, affection=${Math.round(context.affection * 100)}%, user_present=${context.present}, current_expression=${context.expression}, recent_events=[${events}].`,
+    ...(context.memorySummary ? [`Remembered context:\n${context.memorySummary}`] : []),
     'Reply ONLY with valid JSON using these exact keys:',
     '{"say":"string","emotion":"Neutral|Happy|Sleepy|Annoyed|Surprised|Shy","emotion_strength":0.0-1.0,"gaze":"user_face|away|down","head_tilt":-1.0-1.0,"gesture":"none|nod|small_wave","mood_change":"none|happier|annoyed|shy"}',
   ].join('\n');
@@ -153,10 +156,11 @@ export function buildFallbackPlan(userText: string, context: BrainContext): Acti
   const q = userText.trim().toLowerCase();
 
   if (/\b(hi|hello|hey|morning|evening|back)\b/.test(q)) {
+    const namePart = context.userName ? `, ${context.userName}` : '';
     return {
       say: context.affection > 0.45
-        ? 'Hey! Good to see you again. Did you miss me?'
-        : 'Oh, hey there. I noticed you right away.',
+        ? `Hey${namePart}! Good to see you again. Did you miss me?`
+        : `Oh, hey there${namePart}. I noticed you right away.`,
       emotion: 'Happy',
       emotionStrength: 0.9,
       gaze: 'user_face',
