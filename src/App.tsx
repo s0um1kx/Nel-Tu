@@ -21,8 +21,14 @@ import {
   X,
 } from 'lucide-react';
 import type { BrainProvider, BrainResponse, ChatTurn } from './brain/actionPlan';
+import {
+  evaluateInitiative,
+  INITIAL_INITIATIVE_STATE,
+  type InitiativeDecision,
+  type InitiativeState,
+} from './brain/initiativeBrain';
 import { captureVideoSnapshot } from './perception/captureSnapshot';
-import type { PerceptionInput } from './perception/types';
+import { INITIAL_SIGNALS, type PerceptionInput, type PresenceEvent } from './perception/types';
 import { useCameraFeed } from './perception/useCameraFeed';
 import { useFaceTracker } from './perception/useFaceTracker';
 import { useFloatingWindow } from './perception/useFloatingWindow';
@@ -82,6 +88,11 @@ export default function App() {
   const { camera, enableCamera, disableCamera } = useCameraFeed();
   const floating = useFloatingWindow();
   const cameraPerceptionRef = useRef<PerceptionInput | null>(null);
+  const trackerSignalsBox = useRef<{ current: typeof INITIAL_SIGNALS } | null>(null);
+  const initiativeStateRef = useRef<InitiativeState>(INITIAL_INITIATIVE_STATE);
+  const lastDecisionRef = useRef<InitiativeDecision | null>(null);
+  const lastActivityAtRef = useRef<number>(performance.now());
+  const userSpeakingRef = useRef(false);
 
   const voice = useVoicePlayer(() => {
     setMode((curr) => (curr === 'Talking' ? 'Idle' : curr));
@@ -94,9 +105,9 @@ export default function App() {
     triggerBlink,
     triggerWave,
     applyActionPlan,
+    applyNonverbalReaction,
     resetSim,
     interactCharacter,
-    handlePerceptionEvents,
   } = useCompanionSim(
     stageRef,
     {
@@ -120,8 +131,12 @@ export default function App() {
     },
   );
 
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
+
   const micVad = useMicrophoneVad({
     onSpeechStart: () => {
+      lastActivityAtRef.current = performance.now();
       if (abortRef.current) {
         abortRef.current.abort();
         abortRef.current = null;
@@ -141,9 +156,37 @@ export default function App() {
     },
   });
 
+  userSpeakingRef.current = micVad.userSpeaking;
+
+  const handlePresenceEvents = (events: PresenceEvent[]) => {
+    for (const ev of events) {
+      const { decision, nextState } = evaluateInitiative(
+        {
+          event: ev,
+          signals: trackerSignalsBox.current?.current ?? INITIAL_SIGNALS,
+          brain: snapshotRef.current,
+          userSpeaking: userSpeakingRef.current,
+          quietMode: false,
+          now: ev.startedAt || performance.now(),
+        },
+        initiativeStateRef.current,
+      );
+      initiativeStateRef.current = nextState;
+      lastDecisionRef.current = decision;
+      if (decision.band !== 'silent') {
+        lastActivityAtRef.current = performance.now();
+        applyNonverbalReaction(decision.reaction);
+        if (decision.reaction.emotion) {
+          setExpression(decision.reaction.emotion);
+        }
+      }
+    }
+  };
+
   const sendMessage = async (rawText: string) => {
     const text = rawText.trim();
     if (!text) return;
+    lastActivityAtRef.current = performance.now();
     setDraft('');
     voice.stop();
     if (abortRef.current) abortRef.current.abort();
@@ -216,9 +259,32 @@ export default function App() {
   const tracker = useFaceTracker(
     videoRef,
     camera.kind === 'active',
-    handlePerceptionEvents,
+    () => {},
     cameraPerceptionRef,
+    handlePresenceEvents,
   );
+  trackerSignalsBox.current = tracker.signalsRef;
+
+  useEffect(() => {
+    if (camera.kind !== 'active' || !tracker.facePresent) return;
+    const id = window.setInterval(() => {
+      if (userSpeakingRef.current || voice.speakingRef.current || thinking) return;
+      const now = performance.now();
+      if (now - lastActivityAtRef.current < 55_000) return;
+      handlePresenceEvents([
+        {
+          type: 'long_silence',
+          confidence: 0.9,
+          startedAt: now,
+          durationMs: now - lastActivityAtRef.current,
+          intensity: 0.5,
+          context: {},
+        },
+      ]);
+    }, 5000);
+    return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [camera.kind, tracker.facePresent, thinking]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -294,6 +360,9 @@ export default function App() {
     setThinking(false);
     setReply(null);
     historyRef.current = [];
+    initiativeStateRef.current = INITIAL_INITIATIVE_STATE;
+    lastDecisionRef.current = null;
+    lastActivityAtRef.current = performance.now();
     setExpression('Neutral');
     setMode('Idle');
     setManualMouth(null);

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { NonverbalReaction } from '../brain/initiativeBrain';
 import type { PerceptionEvent, PerceptionInput } from '../perception/types';
 import { mapVolumeToMouth } from '../voice/audioMapper';
 import type { ActionPlan } from '../voice/types';
@@ -769,38 +770,55 @@ export function useCompanionSim(
     ]);
   };
 
-  const applyActionPlan = (plan: ActionPlan) => {
-    const now = performance.now();
+  const applyMotionCue = (
+    now: number,
+    opts: {
+      headTilt: number;
+      gaze: 'user' | 'away' | 'down' | 'search';
+      nod: boolean;
+      browRaise: boolean;
+      blink: boolean;
+    },
+  ) => {
     const sim = simRef.current;
-    const brain = brainRef.current;
     const motionScale = controlsRef.current.sliders.headMotion;
-
-    if (Math.abs(plan.headTilt) > 0.05) {
-      sim.burstTarget = clamp(plan.headTilt, -1, 1) * 0.035;
+    if (Math.abs(opts.headTilt) > 0.05) {
+      sim.burstTarget = clamp(opts.headTilt, -1, 1) * 0.035;
       sim.burstUntil = now + 1200;
-      sim.headVel += clamp(plan.headTilt, -1, 1) * 0.08 * motionScale;
+      sim.headVel += clamp(opts.headTilt, -1, 1) * 0.08 * motionScale;
     }
 
-    if (plan.gaze === 'away') {
+    if (opts.gaze === 'away') {
       sim.actionGazeX = Math.random() < 0.5 ? -9 : 9;
       sim.actionGazeY = -1;
       sim.actionGazeUntil = now + 1500;
-    } else if (plan.gaze === 'down') {
+    } else if (opts.gaze === 'down') {
       sim.actionGazeX = -4;
       sim.actionGazeY = 6;
       sim.actionGazeUntil = now + 1600;
     } else {
       sim.actionGazeUntil = 0;
+      if (opts.gaze === 'search') sim.lookAwayUntil = 0;
     }
     sim.forceGazeAt = now;
 
-    if (plan.gesture === 'small_wave') {
-      sim.waveNodStart = now;
-      sim.browRaiseUntil = now + 650;
-      triggerBlink();
-    } else if (plan.gesture === 'nod') {
-      sim.waveNodStart = now;
-    }
+    if (opts.nod) sim.waveNodStart = now;
+    if (opts.browRaise) sim.browRaiseUntil = now + 700;
+    if (opts.blink) triggerBlink();
+  };
+
+  const applyActionPlan = (plan: ActionPlan) => {
+    const now = performance.now();
+    const sim = simRef.current;
+    const brain = brainRef.current;
+
+    applyMotionCue(now, {
+      headTilt: plan.headTilt,
+      gaze: plan.gaze === 'away' ? 'away' : plan.gaze === 'down' ? 'down' : 'user',
+      nod: plan.gesture === 'small_wave' || plan.gesture === 'nod',
+      browRaise: plan.gesture === 'small_wave',
+      blink: plan.gesture === 'small_wave',
+    });
 
     if (plan.moodChange === 'happier') {
       brain.mood = clamp(brain.mood + 0.14, -1, 1);
@@ -817,6 +835,34 @@ export function useCompanionSim(
     pushMemory(`Replied (${plan.emotion})`, 800);
   };
 
+  const applyNonverbalReaction = (reaction: NonverbalReaction) => {
+    const now = performance.now();
+    const sim = simRef.current;
+    const brain = brainRef.current;
+
+    applyMotionCue(now, {
+      headTilt: reaction.headTilt,
+      gaze: reaction.gaze,
+      nod: reaction.nod,
+      browRaise: reaction.browRaise,
+      blink: reaction.blink,
+    });
+
+    if (reaction.blushBoost > 0) {
+      sim.blushPulse = Math.max(sim.blushPulse, reaction.blushBoost);
+    }
+    if (reaction.microHappyMs > 0) {
+      sim.microHappyUntil = Math.max(sim.microHappyUntil, now + reaction.microHappyMs);
+    }
+
+    brain.mood = clamp(brain.mood + reaction.brainDelta.mood, -1, 1);
+    brain.energy = clamp(brain.energy + reaction.brainDelta.energy, 0, 1);
+    brain.affection = clamp(brain.affection + reaction.brainDelta.affection, 0, 1);
+    brain.attention = clamp(brain.attention + reaction.brainDelta.attention, 0, 1);
+
+    pushMemory(reaction.reasonLabel, 1500);
+  };
+
   return {
     frame,
     snapshot,
@@ -824,6 +870,7 @@ export function useCompanionSim(
     triggerBlink,
     triggerWave,
     applyActionPlan,
+    applyNonverbalReaction,
     resetSim,
     interactCharacter,
     handlePerceptionEvents,
