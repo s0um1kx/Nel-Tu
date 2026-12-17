@@ -13,7 +13,8 @@ import {
 
 export type FaceTrackerStatus = 'idle' | 'loading' | 'ready' | 'error';
 
-const WASM_BASE_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.4.0/wasm';
+const LOCAL_WASM_URL = '/mediapipe/wasm';
+const CDN_WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.4.0/wasm';
 const FACE_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
 const HAND_MODEL_URL =
@@ -34,11 +35,29 @@ type HandLandmarkerInstance = {
 let cachedLandmarkerPromise: Promise<FaceLandmarkerInstance> | null = null;
 let cachedHandPromise: Promise<HandLandmarkerInstance | null> | null = null;
 
+function formatError(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (err instanceof Event) return 'Failed to load MediaPipe WASM script.';
+  return String(err);
+}
+
+async function resolveVisionFileset(vision: typeof import('@mediapipe/tasks-vision')) {
+  try {
+    const probe = await fetch(`${LOCAL_WASM_URL}/vision_wasm_internal.js`, { method: 'HEAD' });
+    if (probe.ok) {
+      return await vision.FilesetResolver.forVisionTasks(LOCAL_WASM_URL);
+    }
+  } catch {
+    // Fall back to CDN if local WASM route is unavailable.
+  }
+  return await vision.FilesetResolver.forVisionTasks(CDN_WASM_URL);
+}
+
 async function getFaceLandmarker(): Promise<FaceLandmarkerInstance> {
   if (cachedLandmarkerPromise) return cachedLandmarkerPromise;
   cachedLandmarkerPromise = (async () => {
     const vision = await import('@mediapipe/tasks-vision');
-    const fileset = await vision.FilesetResolver.forVisionTasks(WASM_BASE_URL);
+    const fileset = await resolveVisionFileset(vision);
     try {
       return await vision.FaceLandmarker.createFromOptions(fileset, {
         baseOptions: { modelAssetPath: FACE_MODEL_URL, delegate: 'GPU' },
@@ -64,7 +83,7 @@ async function getHandLandmarker(): Promise<HandLandmarkerInstance | null> {
   if (cachedHandPromise) return cachedHandPromise;
   cachedHandPromise = (async () => {
     const vision = await import('@mediapipe/tasks-vision');
-    const fileset = await vision.FilesetResolver.forVisionTasks(WASM_BASE_URL);
+    const fileset = await resolveVisionFileset(vision);
     try {
       return await vision.HandLandmarker.createFromOptions(fileset, {
         baseOptions: { modelAssetPath: HAND_MODEL_URL, delegate: 'GPU' },
@@ -175,10 +194,12 @@ export function useFaceTracker(
         };
 
         step();
-      } catch {
+      } catch (err) {
         if (cancelled) return;
+        const detail = formatError(err);
+        console.error('[Nel-Tu] Face tracker load failed:', err);
         setStatus('error');
-        setError('Could not load MediaPipe face tracker. Check internet access for model download.');
+        setError(`Face tracker failed: ${detail}`);
       }
     };
 
