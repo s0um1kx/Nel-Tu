@@ -82,7 +82,8 @@ export function useCompanionSim(
   const simRef = useRef({
     irisScale: 1,
     browY: 0,
-    browRotate: 0,
+    browLeftRotate: 0,
+    browRightRotate: 0,
     eyelid: 0,
     blush: 0,
     mouthSX: 1,
@@ -336,7 +337,8 @@ export function useCompanionSim(
           | 'irisY'
           | 'irisScale'
           | 'browY'
-          | 'browRotate'
+          | 'browLeftRotate'
+          | 'browRightRotate'
           | 'eyelid'
           | 'mouthSX'
           | 'mouthSY'
@@ -348,7 +350,8 @@ export function useCompanionSim(
       const targets = {
         irisScale: 1 + (eff('irisScale') - 1) * inten,
         browY: eff('browY') * inten - brain.mood * 2.0,
-        browRotate: eff('browRotate') * inten,
+        browLeftRotate: eff('browLeftRotate') * inten,
+        browRightRotate: eff('browRightRotate') * inten,
         eyelid: clamp(eff('eyelid') * inten + absentLid, 0, 0.82),
         mouthSX: 1 + (eff('mouthSX') - 1) * inten,
         mouthSY: 1 + (eff('mouthSY') - 1) * inten,
@@ -360,7 +363,8 @@ export function useCompanionSim(
         mouthSX: 140,
         mouthSY: 140,
         browY: 230,
-        browRotate: 230,
+        browLeftRotate: 230,
+        browRightRotate: 230,
         blush: 450,
         irisScale: 180,
       };
@@ -564,7 +568,8 @@ export function useCompanionSim(
       setFrame({
         irisScale: sim.irisScale,
         browY: sim.browY,
-        browRotate: sim.browRotate,
+        browLeftRotate: sim.browLeftRotate,
+        browRightRotate: sim.browRightRotate,
         eyelid: sim.eyelid,
         blush: clamp(sim.blush + sim.blushPulse * 0.35, 0, 1),
         blink,

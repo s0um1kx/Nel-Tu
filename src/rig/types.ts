@@ -4,7 +4,6 @@ import chestWeightImg from '../assets/rig/chest_weight.png';
 import headWeightImg from '../assets/rig/head_weight.png';
 import irisLeft from '../assets/rig/05_iris_left.png';
 import irisRight from '../assets/rig/05_iris_right.png';
-import browImg from '../assets/rig/06_brow.png';
 import mouthClosed from '../assets/rig/07_mouth_closed.png';
 import mouthA from '../assets/rig/07_mouth_A.png';
 import mouthE from '../assets/rig/07_mouth_E.png';
@@ -21,7 +20,8 @@ export interface Preset {
   irisY: number;
   irisScale: number;
   browY: number;
-  browRotate: number;
+  browLeftRotate: number;
+  browRightRotate: number;
   eyelid: number;
   mouth: Mouth;
   mouthSX: number;
@@ -43,7 +43,8 @@ export interface Sliders {
 export interface Frame {
   irisScale: number;
   browY: number;
-  browRotate: number;
+  browLeftRotate: number;
+  browRightRotate: number;
   eyelid: number;
   blush: number;
   blink: number;
@@ -85,16 +86,15 @@ export const RIG_ASSETS = {
   headWeightImg,
   irisLeft,
   irisRight,
-  browImg,
 };
 
 export const PRESETS: Record<ExprName, Preset> = {
-  Neutral:   { irisX: 0,  irisY: 0,  irisScale: 1,    browY: 0,   browRotate: 0,  eyelid: 0,    mouth: 'closed', mouthSX: 1,    mouthSY: 1,    blush: 0 },
-  Happy:     { irisX: 0,  irisY: -2, irisScale: 1.03, browY: -10, browRotate: 3,  eyelid: 0.06, mouth: 'A',      mouthSX: 1.04, mouthSY: 0.88, blush: 0.42 },
-  Sleepy:    { irisX: 0,  irisY: 7,  irisScale: 0.96, browY: 6,   browRotate: -3, eyelid: 0.72, mouth: 'O',      mouthSX: 0.72, mouthSY: 0.78, blush: 0 },
-  Annoyed:   { irisX: 10, irisY: 2,  irisScale: 0.98, browY: 9,   browRotate: -7, eyelid: 0.38, mouth: 'I',      mouthSX: 0.92, mouthSY: 0.78, blush: 0 },
-  Surprised: { irisX: 0,  irisY: -2, irisScale: 0.88, browY: -16, browRotate: 4,  eyelid: 0,    mouth: 'O',      mouthSX: 0.94, mouthSY: 1.04, blush: 0.15 },
-  Shy:       { irisX: -9, irisY: 6,  irisScale: 0.98, browY: -7,  browRotate: 6,  eyelid: 0.38, mouth: 'U',      mouthSX: 0.88, mouthSY: 0.88, blush: 0.85 },
+  Neutral:   { irisX: 0,  irisY: 0,  irisScale: 1,    browY: 0,   browLeftRotate: 0,  browRightRotate: 0,  eyelid: 0,    mouth: 'closed', mouthSX: 1,    mouthSY: 1,    blush: 0 },
+  Happy:     { irisX: 0,  irisY: -2, irisScale: 1.03, browY: -10, browLeftRotate: -4, browRightRotate: 4,  eyelid: 0.06, mouth: 'A',      mouthSX: 1.04, mouthSY: 0.88, blush: 0.42 },
+  Sleepy:    { irisX: 0,  irisY: 7,  irisScale: 0.96, browY: 6,   browLeftRotate: 3,  browRightRotate: -3, eyelid: 0.72, mouth: 'O',      mouthSX: 0.72, mouthSY: 0.78, blush: 0 },
+  Annoyed:   { irisX: 10, irisY: 2,  irisScale: 0.98, browY: 8,   browLeftRotate: 9,  browRightRotate: -9, eyelid: 0.38, mouth: 'I',      mouthSX: 0.92, mouthSY: 0.78, blush: 0 },
+  Surprised: { irisX: 0,  irisY: -2, irisScale: 0.88, browY: -15, browLeftRotate: -4, browRightRotate: 4,  eyelid: 0,    mouth: 'O',      mouthSX: 0.94, mouthSY: 1.04, blush: 0.15 },
+  Shy:       { irisX: -9, irisY: 6,  irisScale: 0.98, browY: -6,  browLeftRotate: -8, browRightRotate: 8,  eyelid: 0.38, mouth: 'U',      mouthSX: 0.88, mouthSY: 0.88, blush: 0.85 },
 };
 
 export const VALENCE: Record<ExprName, number> = {
@@ -133,7 +133,8 @@ export const BRAIN_DEFAULT = { mood: 0, energy: 0.75, affection: 0.3, attention:
 export const FRAME0: Frame = {
   irisScale: 1,
   browY: 0,
-  browRotate: 0,
+  browLeftRotate: 0,
+  browRightRotate: 0,
   eyelid: 0,
   blush: 0,
   blink: 0,

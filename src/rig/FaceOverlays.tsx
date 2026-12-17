@@ -137,3 +137,67 @@ export function MouthStack({
     </>
   );
 }
+
+// Tapered cel-shaded brows matching the base linework and hair palette; left brow clips under the skull teeth.
+export function Brows({
+  y,
+  leftRotate,
+  rightRotate,
+}: {
+  y: number;
+  leftRotate: number;
+  rightRotate: number;
+}) {
+  return (
+    <svg viewBox="0 0 1616 1584" preserveAspectRatio="none" style={stageLayerStyle} aria-hidden="true">
+      <defs>
+        <linearGradient id="browTeal" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#35998e" />
+          <stop offset="55%" stopColor="#1e756c" />
+          <stop offset="100%" stopColor="#134e48" />
+        </linearGradient>
+        <clipPath id="browClipL">
+          <path d="M 495 892 L 545 896 L 582 904 L 618 898 L 656 890 L 692 885 L 692 965 L 495 965 Z" />
+        </clipPath>
+      </defs>
+
+      <g clipPath="url(#browClipL)">
+        <g transform={`translate(0 ${y}) rotate(${leftRotate} 596 907)`}>
+          <path
+            d="M 522 907 C 556 899, 608 898, 666 909 C 612 908, 560 908, 522 907 Z"
+            fill="url(#browTeal)"
+            stroke="#20281b"
+            strokeWidth={3.2}
+            strokeLinejoin="round"
+          />
+          <path
+            d="M 538 905 C 568 900, 610 900, 650 906"
+            fill="none"
+            stroke="#5fc0b4"
+            strokeWidth={1.6}
+            strokeLinecap="round"
+            opacity={0.55}
+          />
+        </g>
+      </g>
+
+      <g transform={`translate(0 ${y}) rotate(${rightRotate} 886 846)`}>
+        <path
+          d="M 812 882 C 842 848, 896 824, 964 822 C 912 835, 862 854, 822 883 C 816 885, 811 884, 812 882 Z"
+          fill="url(#browTeal)"
+          stroke="#20281b"
+          strokeWidth={3.2}
+          strokeLinejoin="round"
+        />
+        <path
+          d="M 822 874 C 852 846, 898 828, 948 825"
+          fill="none"
+          stroke="#5fc0b4"
+          strokeWidth={1.8}
+          strokeLinecap="round"
+          opacity={0.62}
+        />
+      </g>
+    </svg>
+  );
+}

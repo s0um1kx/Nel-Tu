@@ -11,7 +11,7 @@ import {
   Sparkles,
   Waves,
 } from 'lucide-react';
-import { Blush, Eyelids, MouthStack, stageLayerStyle } from './rig/FaceOverlays';
+import { Blush, Brows, Eyelids, MouthStack, stageLayerStyle } from './rig/FaceOverlays';
 import { WarpedBase } from './rig/WarpedBase';
 import {
   DEFAULT_SLIDERS,
@@ -305,16 +305,10 @@ export default function App() {
                     }}
                   />
                   <Eyelids amountL={eyelidL} amountR={eyelidR} />
-                  <img
-                    src={RIG_ASSETS.browImg}
-                    alt=""
-                    draggable={false}
-                    decoding="sync"
-                    style={{
-                      ...stageLayerStyle,
-                      transformOrigin: '54.77% 53.91%',
-                      transform: `translateY(${px(browY)}px) rotate(${frame.browRotate}deg)`,
-                    }}
+                  <Brows
+                    y={browY}
+                    leftRotate={frame.browLeftRotate}
+                    rightRotate={frame.browRightRotate}
                   />
                   <MouthStack active={frame.mouth} scaleX={frame.mouthSX} scaleY={frame.mouthSY} />
                 </div>
