@@ -2,19 +2,19 @@ import { useEffect, useRef, useState } from 'react';
 import {
   RotateCcw, MousePointer2, Waves, MessageCircle, Eye, Sparkles, Ear, Brain,
 } from 'lucide-react';
-import baseImg from 'container:///mnt/data/src/assets/b3e1c399ae8552c8-00_base.png';
-import hairWeightImg from 'container:///mnt/data/src/assets/1368f672b012bfb3-hair_weight.png';
-import chestWeightImg from 'container:///mnt/data/src/assets/f58b14147b1985ae-chest_weight.png';
-import headWeightImg from 'container:///mnt/data/src/assets/ad55c60948963923-head_weight.png';
-import irisLeft from 'container:///mnt/data/src/assets/bebdde393b1b5cc8-05_iris_left.png';
-import irisRight from 'container:///mnt/data/src/assets/e81a3ea62122a026-05_iris_right.png';
-import browImg from 'container:///mnt/data/src/assets/18bb7e3adca0d80c-06_brow.png';
-import mouthClosed from 'container:///mnt/data/src/assets/764940505248c56b-07_mouth_closed.png';
-import mouthA from 'container:///mnt/data/src/assets/17716c844fa62276-07_mouth_A.png';
-import mouthE from 'container:///mnt/data/src/assets/403eb5a7c645ddeb-07_mouth_E.png';
-import mouthI from 'container:///mnt/data/src/assets/6016e4ecee215b86-07_mouth_I.png';
-import mouthO from 'container:///mnt/data/src/assets/e29c32cac85398a0-07_mouth_O.png';
-import mouthU from 'container:///mnt/data/src/assets/69f40adc1d1c2240-07_mouth_U.png';
+import baseImg from './assets/rig/00_base.png';
+import hairWeightImg from './assets/rig/hair_weight.png';
+import chestWeightImg from './assets/rig/chest_weight.png';
+import headWeightImg from './assets/rig/head_weight.png';
+import irisLeft from './assets/rig/05_iris_left.png';
+import irisRight from './assets/rig/05_iris_right.png';
+import browImg from './assets/rig/06_brow.png';
+import mouthClosed from './assets/rig/07_mouth_closed.png';
+import mouthA from './assets/rig/07_mouth_A.png';
+import mouthE from './assets/rig/07_mouth_E.png';
+import mouthI from './assets/rig/07_mouth_I.png';
+import mouthO from './assets/rig/07_mouth_O.png';
+import mouthU from './assets/rig/07_mouth_U.png';
 
 type Mouth = 'closed' | 'A' | 'E' | 'I' | 'O' | 'U';
 type ExprName = 'Neutral' | 'Happy' | 'Sleepy' | 'Annoyed' | 'Surprised' | 'Shy';
