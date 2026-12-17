@@ -63,13 +63,24 @@ function validateBrainRequest(raw: unknown): BrainRequest | null {
     energy: typeof c.energy === 'number' ? c.energy : 0.75,
     affection: typeof c.affection === 'number' ? c.affection : 0.3,
     present: typeof c.present === 'boolean' ? c.present : true,
+    cameraActive: typeof c.cameraActive === 'boolean' ? c.cameraActive : false,
+    distance: typeof c.distance === 'string' ? c.distance.slice(0, 24) : 'Medium',
+    secondPerson: typeof c.secondPerson === 'boolean' ? c.secondPerson : false,
     expression: typeof c.expression === 'string' ? (c.expression as BrainContext['expression']) : 'Neutral',
     recentEvents: Array.isArray(c.recentEvents)
       ? c.recentEvents.filter((e): e is string => typeof e === 'string').slice(0, 5)
       : [],
   };
 
-  return { text: obj.text.trim().slice(0, 600), history, context };
+  let imageBase64: string | undefined;
+  if (typeof obj.imageBase64 === 'string' && obj.imageBase64.length > 0) {
+    const cleaned = obj.imageBase64.replace(/^data:image\/jpeg;base64,/i, '').trim();
+    if (cleaned.length > 0 && cleaned.length <= 240_000) {
+      imageBase64 = cleaned;
+    }
+  }
+
+  return { text: obj.text.trim().slice(0, 600), history, context, imageBase64 };
 }
 
 async function callGroq(
@@ -84,6 +95,7 @@ async function callGroq(
   ];
   const resp = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
+    signal: AbortSignal.timeout(15000),
     headers: {
       Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json',
@@ -111,23 +123,34 @@ async function callGemini(
   model: string,
   req: BrainRequest,
 ): Promise<BrainResponse> {
+  const userParts: (
+    | { text: string }
+    | { inlineData: { mimeType: 'image/jpeg'; data: string } }
+  )[] = [{ text: req.text }];
+  if (req.imageBase64) {
+    userParts.push({ inlineData: { mimeType: 'image/jpeg', data: req.imageBase64 } });
+  }
+
   const contents = [
     ...req.history.map((h) => ({
       role: h.role === 'assistant' ? 'model' : 'user',
       parts: [{ text: h.text }],
     })),
-    { role: 'user', parts: [{ text: req.text }] },
+    { role: 'user', parts: userParts },
   ];
   const resp = await fetch(
     `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
     {
       method: 'POST',
+      signal: AbortSignal.timeout(15000),
       headers: {
         'x-goog-api-key': apiKey,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: buildCompanionSystemPrompt(req.context) }] },
+        systemInstruction: {
+          parts: [{ text: buildCompanionSystemPrompt(req.context, Boolean(req.imageBase64)) }],
+        },
         contents,
         generationConfig: {
           temperature: 0.7,
@@ -184,6 +207,10 @@ async function routeBrainRequest(rootDir: string, req: BrainRequest): Promise<Br
   const push = (p: 'groq' | 'gemini' | 'ollama') => {
     if (!candidates.includes(p)) candidates.push(p);
   };
+  // When a live webcam snapshot is attached, prefer multimodal Gemini first.
+  if (req.imageBase64 && geminiKey && explicit !== 'ollama') {
+    push('gemini');
+  }
   if (explicit === 'groq' || explicit === 'gemini' || explicit === 'ollama') push(explicit);
   if (groqKey) push('groq');
   if (geminiKey) push('gemini');
@@ -196,7 +223,7 @@ async function routeBrainRequest(rootDir: string, req: BrainRequest): Promise<Br
         return await callGroq(groqKey, env.LLM_MODEL || 'openai/gpt-oss-20b', req);
       }
       if (p === 'gemini' && geminiKey) {
-        return await callGemini(geminiKey, env.LLM_MODEL || 'gemini-flash-latest', req);
+        return await callGemini(geminiKey, env.LLM_MODEL || 'gemini-flash-lite-latest', req);
       }
       if (p === 'ollama') {
         return await callOllama(ollamaUrl, env.LLM_MODEL || env.OLLAMA_MODEL || 'llama3.2', req);
@@ -220,7 +247,7 @@ function readJsonBody(req: IncomingMessage): Promise<unknown> {
     let bytes = 0;
     req.on('data', (chunk: Buffer) => {
       bytes += chunk.length;
-      if (bytes > 65536) {
+      if (bytes > 300_000) {
         reject(new Error('Body too large'));
         return;
       }

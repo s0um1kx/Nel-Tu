@@ -42,9 +42,13 @@ describe('actionPlan', () => {
     assert.equal(plan.gesture, 'nod');
   });
 
-  it('builds system prompt and reactive local fallback plans', () => {
-    const prompt = buildCompanionSystemPrompt(SAMPLE_CONTEXT);
-    assert.ok(prompt.includes('User waved'));
+  it('builds system prompt with vision rule and reactive local fallback plans', () => {
+    const promptNoCam = buildCompanionSystemPrompt(SAMPLE_CONTEXT, false);
+    assert.ok(promptNoCam.includes('User waved'));
+    assert.ok(promptNoCam.includes('camera eye is currently OFF'));
+
+    const promptWithEye = buildCompanionSystemPrompt({ ...SAMPLE_CONTEXT, cameraActive: true }, true);
+    assert.ok(promptWithEye.includes('live webcam photo'));
 
     const greeting = buildFallbackPlan('Hey Nel-Tu!', SAMPLE_CONTEXT);
     assert.equal(greeting.emotion, 'Happy');

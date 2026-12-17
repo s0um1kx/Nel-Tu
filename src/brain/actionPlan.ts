@@ -11,6 +11,9 @@ export interface BrainContext {
   energy: number;
   affection: number;
   present: boolean;
+  cameraActive?: boolean;
+  distance?: string;
+  secondPerson?: boolean;
   expression: ExprName;
   recentEvents: string[];
 }
@@ -19,6 +22,7 @@ export interface BrainRequest {
   text: string;
   history: ChatTurn[];
   context: BrainContext;
+  imageBase64?: string;
 }
 
 export type BrainProvider = 'groq' | 'gemini' | 'ollama' | 'local-fallback';
@@ -128,11 +132,17 @@ export function parseActionPlan(raw: unknown, fallbackSay = 'Hmm? Say that again
   };
 }
 
-export function buildCompanionSystemPrompt(context: BrainContext): string {
+export function buildCompanionSystemPrompt(context: BrainContext, hasImage = false): string {
   const events = context.recentEvents.slice(0, 4).join(', ') || 'none';
+  const visionRule = hasImage
+    ? 'Your camera eye is ON and a live webcam photo of the user is attached right now. Answer directly about what you see (their face, expression, clothing, pose, objects, or room) in character without ever saying you lack camera access.'
+    : context.cameraActive
+      ? `Your camera eye is ON (face_visible=${context.present}, distance=${context.distance ?? 'Medium'}, second_person=${Boolean(context.secondPerson)}). You can sense their presence and gaze.`
+      : 'Your camera eye is currently OFF. If the user asks you to look at them, playfully tell them to click Camera so you can see them.';
   return [
     'You are Nel-Tu, an original, playful, loyal, lightly teasing 2D virtual companion living on the user screen.',
     'Keep "say" natural for spoken voice: 1 to 2 short sentences, no markdown, no stage directions, no emojis.',
+    visionRule,
     `Current state: mood=${context.mood.toFixed(2)}, energy=${Math.round(context.energy * 100)}%, affection=${Math.round(context.affection * 100)}%, user_present=${context.present}, current_expression=${context.expression}, recent_events=[${events}].`,
     'Reply ONLY with valid JSON using these exact keys:',
     '{"say":"string","emotion":"Neutral|Happy|Sleepy|Annoyed|Surprised|Shy","emotion_strength":0.0-1.0,"gaze":"user_face|away|down","head_tilt":-1.0-1.0,"gesture":"none|nod|small_wave","mood_change":"none|happier|annoyed|shy"}',

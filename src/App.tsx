@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import type { BrainProvider, BrainResponse, ChatTurn } from './brain/actionPlan';
+import { captureVideoSnapshot } from './perception/captureSnapshot';
 import type { PerceptionInput } from './perception/types';
 import { useCameraFeed } from './perception/useCameraFeed';
 import { useFaceTracker } from './perception/useFaceTracker';
@@ -154,6 +155,8 @@ export default function App() {
     pushMemory(`User: ${text.slice(0, 36)}`, 500);
 
     try {
+      const imageBase64 =
+        camera.kind === 'active' ? captureVideoSnapshot(videoRef.current) : null;
       const resp = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -161,11 +164,15 @@ export default function App() {
         body: JSON.stringify({
           text,
           history: historyRef.current.slice(-6),
+          imageBase64: imageBase64 ?? undefined,
           context: {
             mood: snapshot.mood,
             energy: snapshot.energy,
             affection: snapshot.affection,
             present: snapshot.present,
+            cameraActive: camera.kind === 'active',
+            distance: snapshot.distance,
+            secondPerson: Boolean(cameraPerceptionRef.current?.secondPerson),
             expression,
             recentEvents: snapshot.memory.map((m) => m.label),
           },
