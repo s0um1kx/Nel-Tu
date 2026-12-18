@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   INITIAL_VAD_STATE,
   computeRms,
+  encodeWavPcm16,
   mapVolumeToMouth,
   updateVadState,
 } from './audioMapper.ts';
@@ -52,5 +53,20 @@ describe('audioMapper', () => {
     }
     assert.equal(ended, true);
     assert.equal(state.speaking, false);
+  });
+
+  it('encodes mono float32 chunks into a valid RIFF WAVE buffer', () => {
+    const chunk = new Float32Array([0, 0.5, -0.5, 1]);
+    const buf = encodeWavPcm16([chunk], 16000);
+    const view = new DataView(buf);
+    const header = String.fromCharCode(
+      view.getUint8(0),
+      view.getUint8(1),
+      view.getUint8(2),
+      view.getUint8(3),
+    );
+    assert.equal(header, 'RIFF');
+    assert.equal(buf.byteLength, 44 + chunk.length * 2);
+    assert.equal(view.getUint32(24, true), 16000);
   });
 });

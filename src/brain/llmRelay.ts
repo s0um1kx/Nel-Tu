@@ -9,6 +9,7 @@ import {
   type BrainRequest,
   type BrainResponse,
   type ChatTurn,
+  type LocalStackHealth,
 } from './actionPlan.ts';
 import {
   buildProactiveFallbackPlan,
@@ -271,27 +272,125 @@ async function routeBrainRequest(rootDir: string, req: BrainRequest): Promise<Br
   };
 }
 
-function readJsonBody(req: IncomingMessage): Promise<unknown> {
+function readRawBody(req: IncomingMessage, limitBytes: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let bytes = 0;
     req.on('data', (chunk: Buffer) => {
       bytes += chunk.length;
-      if (bytes > 300_000) {
+      if (bytes > limitBytes) {
         reject(new Error('Body too large'));
         return;
       }
       chunks.push(chunk);
     });
-    req.on('end', () => {
-      try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-      } catch {
-        resolve(null);
-      }
-    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  const buf = await readRawBody(req, 300_000);
+  try {
+    return JSON.parse(buf.toString('utf8'));
+  } catch {
+    return null;
+  }
+}
+
+async function checkDirectOllama(ollamaUrl: string): Promise<boolean> {
+  try {
+    const resp = await fetch(`${ollamaUrl}/api/tags`, { signal: AbortSignal.timeout(1500) });
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function handleLocalSidecarProxy(
+  rootDir: string,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  const env = loadLocalEnv(rootDir);
+  const route = buildLocalRoutePlan(env, true);
+  const sidecarBase = route.sidecarUrl ?? 'http://127.0.0.1:8765';
+  const pathname = (req.url ?? '').split('?')[0];
+  const subPath = pathname.replace(/^\/api\/local/, '');
+
+  if (subPath === '/health' && req.method === 'GET') {
+    const fallback: LocalStackHealth = {
+      sidecarOnline: false,
+      ollamaReachable: false,
+      textModel: route.textModel,
+      visionModel: route.visionModel ?? 'moondream',
+      sttAvailable: false,
+      ttsAvailable: false,
+      ttsBackend: env.TTS_BACKEND || 'kokoro',
+      voiceCloneReady: false,
+    };
+
+    try {
+      const resp = await fetch(`${sidecarBase}/health`, { signal: AbortSignal.timeout(2500) });
+      if (resp.ok) {
+        const data = (await resp.json()) as Partial<LocalStackHealth>;
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify({
+            ...fallback,
+            sidecarOnline: true,
+            ollamaReachable: Boolean(data.ollamaReachable),
+            textModel: typeof data.textModel === 'string' ? data.textModel : fallback.textModel,
+            visionModel: typeof data.visionModel === 'string' ? data.visionModel : fallback.visionModel,
+            sttAvailable: Boolean(data.sttAvailable),
+            ttsAvailable: Boolean(data.ttsAvailable),
+            ttsBackend: typeof data.ttsBackend === 'string' ? data.ttsBackend : fallback.ttsBackend,
+            voiceCloneReady: Boolean(data.voiceCloneReady),
+          } satisfies LocalStackHealth),
+        );
+        return;
+      }
+    } catch {
+      // Fall back to direct Ollama probe when sidecar is stopped.
+    }
+
+    fallback.ollamaReachable = await checkDirectOllama(route.ollamaUrl);
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify(fallback));
+    return;
+  }
+
+  if ((subPath === '/tts' || subPath === '/stt') && req.method === 'POST') {
+    try {
+      const limit = subPath === '/stt' ? 2_000_000 : 300_000;
+      const body = await readRawBody(req, limit);
+      const contentType = req.headers['content-type'] ?? 'application/json';
+      const upstream = await fetch(`${sidecarBase}${subPath}`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(25000),
+        headers: { 'Content-Type': String(contentType) },
+        body: new Uint8Array(body),
+      });
+      res.statusCode = upstream.status;
+      res.setHeader(
+        'Content-Type',
+        upstream.headers.get('content-type') ?? (subPath === '/tts' ? 'audio/wav' : 'application/json'),
+      );
+      const bytes = Buffer.from(await upstream.arrayBuffer());
+      res.end(bytes);
+    } catch (err) {
+      res.statusCode = 503;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Local sidecar offline' }));
+    }
+    return;
+  }
+
+  res.statusCode = 404;
+  res.setHeader('Content-Type', 'application/json');
+  res.end(JSON.stringify({ error: 'Unknown local route' }));
 }
 
 export async function handleChatApi(

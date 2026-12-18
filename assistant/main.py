@@ -24,7 +24,7 @@ MAX_AUDIO_BYTES = 2_000_000
 def probe_ollama_reachable(ollama_url: str) -> bool:
   """Check quickly whether local Ollama daemon is responding."""
   try:
-    with urllib.request.urlopen(f"{ollama_url}/api/tags", timeout=1.5) as resp:
+    with urllib.request.urlopen(f"{ollama_url}/api/tags", timeout=0.4) as resp:
       return 200 <= resp.status < 300
   except Exception:
     return False

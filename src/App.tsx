@@ -27,6 +27,7 @@ import type {
   BrainProvider,
   BrainResponse,
   ChatTurn,
+  LocalStackHealth,
 } from './brain/actionPlan';
 import {
   buildProactiveFallbackPlan,
@@ -110,6 +111,16 @@ export default function App() {
   const [hideSelfView, setHideSelfView] = useState(false);
   const [memoryStore, setMemoryStore] = useState<CompanionMemoryStore>(() => loadMemoryStore());
   const [lastDecision, setLastDecision] = useState<InitiativeDecision | null>(null);
+  const [localHealth, setLocalHealth] = useState<LocalStackHealth>({
+    sidecarOnline: false,
+    ollamaReachable: false,
+    textModel: 'qwen2.5:3b',
+    visionModel: 'moondream',
+    sttAvailable: false,
+    ttsAvailable: false,
+    ttsBackend: 'kokoro',
+    voiceCloneReady: false,
+  });
 
   const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -139,9 +150,22 @@ export default function App() {
     return next;
   };
 
+  const refreshLocalHealth = () => {
+    void fetch('/api/local/health')
+      .then((resp) => (resp.ok ? (resp.json() as Promise<LocalStackHealth>) : null))
+      .then((data) => {
+        if (data) setLocalHealth(data);
+      })
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    refreshLocalHealth();
+  }, []);
+
   const voice = useVoicePlayer(() => {
     setMode((curr) => (curr === 'Talking' ? 'Idle' : curr));
-  });
+  }, localHealth.ttsAvailable);
 
   const {
     frame,
@@ -224,6 +248,7 @@ export default function App() {
   };
 
   const micVad = useMicrophoneVad({
+    captureUtterance: localHealth.sttAvailable,
     onSpeechStart: () => {
       lastActivityAtRef.current = performance.now();
       cancelProactive();
@@ -243,6 +268,22 @@ export default function App() {
     },
     onSpeechEnd: () => {
       setMode((curr) => (curr === 'Listening' ? 'Idle' : curr));
+    },
+    onUtteranceWav: (wavBuffer) => {
+      void fetch('/api/local/stt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'audio/wav' },
+        body: wavBuffer,
+      })
+        .then(async (resp) => {
+          if (!resp.ok) return null;
+          return (await resp.json()) as { text?: string };
+        })
+        .then((res) => {
+          const text = res?.text?.trim();
+          if (text) void sendMessage(text);
+        })
+        .catch(() => {});
     },
   });
 
@@ -404,7 +445,7 @@ export default function App() {
   };
 
   const speechInput = useSpeechInput(
-    micVad.mic.kind === 'active',
+    micVad.mic.kind === 'active' && !localHealth.sttAvailable,
     voice.speaking || thinking,
     (spoken) => {
       void sendMessage(spoken);
@@ -1223,6 +1264,59 @@ export default function App() {
                     <p className="text-xs text-[var(--muted)] [overflow-wrap:anywhere]">
                       Last line: {lastSpokenLine}
                     </p>
+                  </div>
+
+                  <div className="space-y-2 border-t border-[var(--line)] pt-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="mono text-[10px] uppercase tracking-[0.18em] text-[var(--muted)]">
+                        Local stack
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={refreshLocalHealth}
+                        className="rounded-full border border-[var(--line)] px-2.5 py-0.5 text-[10px] font-medium text-[var(--muted)] hover:bg-[var(--panel-2)] hover:text-[var(--ink)]"
+                      >
+                        Refresh
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="rounded-xl bg-[var(--panel-2)] px-3 py-2">
+                        <p className="mono text-[10px] uppercase tracking-[0.15em] text-[var(--muted)]">
+                          Ollama
+                        </p>
+                        <p className="mt-0.5 text-xs font-semibold">
+                          {localHealth.ollamaReachable ? localHealth.textModel : 'Offline'}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-[var(--panel-2)] px-3 py-2">
+                        <p className="mono text-[10px] uppercase tracking-[0.15em] text-[var(--muted)]">
+                          Vision
+                        </p>
+                        <p className="mt-0.5 text-xs font-semibold">
+                          {localHealth.ollamaReachable ? localHealth.visionModel : 'Offline'}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-[var(--panel-2)] px-3 py-2">
+                        <p className="mono text-[10px] uppercase tracking-[0.15em] text-[var(--muted)]">
+                          STT
+                        </p>
+                        <p className="mt-0.5 text-xs font-semibold">
+                          {localHealth.sttAvailable ? 'Whisper' : 'Browser'}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-[var(--panel-2)] px-3 py-2">
+                        <p className="mono text-[10px] uppercase tracking-[0.15em] text-[var(--muted)]">
+                          TTS
+                        </p>
+                        <p className="mt-0.5 text-xs font-semibold">
+                          {localHealth.voiceCloneReady
+                            ? 'Voice clone'
+                            : localHealth.ttsAvailable
+                              ? localHealth.ttsBackend
+                              : 'Browser'}
+                        </p>
+                      </div>
+                    </div>
                   </div>
 
                   <div>

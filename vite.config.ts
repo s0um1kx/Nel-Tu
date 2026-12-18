@@ -3,16 +3,21 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Connect, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
-import { handleChatApi } from './src/brain/llmRelay';
+import { handleChatApi, handleLocalSidecarProxy } from './src/brain/llmRelay';
 
 function companionApiPlugin(rootDir: string): Plugin {
   const attachApi = (middlewares: Connect.Server) => {
     middlewares.use((req, res, next) => {
-      if (req.url?.split('?')[0] !== '/api/chat') {
-        next();
+      const route = req.url?.split('?')[0] ?? '';
+      if (route === '/api/chat') {
+        void handleChatApi(rootDir, req, res);
         return;
       }
-      void handleChatApi(rootDir, req, res);
+      if (route.startsWith('/api/local/')) {
+        void handleLocalSidecarProxy(rootDir, req, res);
+        return;
+      }
+      next();
     });
   };
   return {

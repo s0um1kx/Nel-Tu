@@ -30,7 +30,7 @@ function voiceTuningFor(emotion: ExprName): { rate: number; pitch: number } {
   }
 }
 
-export function useVoicePlayer(onFinish?: () => void) {
+export function useVoicePlayer(onFinish?: () => void, preferLocalTts = false) {
   const [speaking, setSpeaking] = useState(false);
 
   const speechLevelRef = useRef(0);
@@ -38,9 +38,13 @@ export function useVoicePlayer(onFinish?: () => void) {
   const timerRef = useRef<ReturnType<typeof globalThis.setInterval> | null>(null);
   const fallbackTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
   const watchdogTimerRef = useRef<ReturnType<typeof globalThis.setTimeout> | null>(null);
+  const ttsAbortRef = useRef<AbortController | null>(null);
+  const blobUrlRef = useRef<string | null>(null);
   const pulseUntilRef = useRef(0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const ctxRef = useRef<AudioContext | null>(null);
+  const preferLocalRef = useRef(preferLocalTts);
+  preferLocalRef.current = preferLocalTts;
   const onFinishRef = useRef(onFinish);
   onFinishRef.current = onFinish;
 
@@ -55,6 +59,10 @@ export function useVoicePlayer(onFinish?: () => void) {
 
   const stop = useCallback(() => {
     clearTimers();
+    if (ttsAbortRef.current) {
+      ttsAbortRef.current.abort();
+      ttsAbortRef.current = null;
+    }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
@@ -63,17 +71,18 @@ export function useVoicePlayer(onFinish?: () => void) {
       audioRef.current.src = '';
       audioRef.current = null;
     }
+    if (blobUrlRef.current) {
+      URL.revokeObjectURL(blobUrlRef.current);
+      blobUrlRef.current = null;
+    }
     speechLevelRef.current = 0;
     speakingRef.current = false;
     pulseUntilRef.current = 0;
     setSpeaking(false);
   }, [clearTimers]);
 
-  const speakText = useCallback(
+  const speakBrowser = useCallback(
     (text: string, emotion: ExprName = 'Neutral') => {
-      stop();
-      if (!text.trim()) return;
-
       speakingRef.current = true;
       setSpeaking(true);
       const startedAt = performance.now();
@@ -151,8 +160,9 @@ export function useVoicePlayer(onFinish?: () => void) {
   );
 
   const playAudioUrl = useCallback(
-    async (url: string) => {
+    async (url: string, revokeBlobOnStop = false) => {
       stop();
+      if (revokeBlobOnStop) blobUrlRef.current = url;
       const audio = new Audio(url);
       audio.crossOrigin = 'anonymous';
       audioRef.current = audio;
@@ -192,6 +202,44 @@ export function useVoicePlayer(onFinish?: () => void) {
       await audio.play();
     },
     [stop],
+  );
+
+  const speakText = useCallback(
+    (text: string, emotion: ExprName = 'Neutral') => {
+      stop();
+      if (!text.trim()) return;
+      if (!preferLocalRef.current) {
+        speakBrowser(text, emotion);
+        return;
+      }
+
+      const ctrl = new AbortController();
+      ttsAbortRef.current = ctrl;
+      speakingRef.current = true;
+      setSpeaking(true);
+
+      void fetch('/api/local/tts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: ctrl.signal,
+        body: JSON.stringify({ text, emotion }),
+      })
+        .then(async (resp) => {
+          if (!resp.ok) throw new Error(`TTS HTTP ${resp.status}`);
+          const blob = await resp.blob();
+          if (ctrl.signal.aborted) return;
+          const url = URL.createObjectURL(blob);
+          await playAudioUrl(url, true);
+        })
+        .catch(() => {
+          if (ctrl.signal.aborted) return;
+          speakBrowser(text, emotion);
+        })
+        .finally(() => {
+          if (ttsAbortRef.current === ctrl) ttsAbortRef.current = null;
+        });
+    },
+    [playAudioUrl, speakBrowser, stop],
   );
 
   useEffect(() => {

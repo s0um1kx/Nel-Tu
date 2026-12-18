@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   INITIAL_VAD_STATE,
   computeRms,
+  encodeWavPcm16,
   updateVadState,
   type VadState,
 } from './audioMapper';
@@ -25,21 +26,33 @@ function describeMicError(err: unknown): { reason: 'denied' | 'unavailable'; mes
 export function useMicrophoneVad(callbacks: {
   onSpeechStart?: () => void;
   onSpeechEnd?: () => void;
+  captureUtterance?: boolean;
+  onUtteranceWav?: (wavBuffer: ArrayBuffer) => void;
 }) {
   const [mic, setMic] = useState<MicState>({ kind: 'off' });
   const [userSpeaking, setUserSpeaking] = useState(false);
 
   const streamRef = useRef<MediaStream | null>(null);
   const ctxRef = useRef<AudioContext | null>(null);
+  const processorRef = useRef<ScriptProcessorNode | null>(null);
   const timerRef = useRef<number>(0);
   const vadRef = useRef<VadState>(INITIAL_VAD_STATE);
   const levelRef = useRef(0);
+  const utteranceChunksRef = useRef<Float32Array[]>([]);
+  const utteranceSamplesRef = useRef(0);
   const callbacksRef = useRef(callbacks);
   callbacksRef.current = callbacks;
 
   const stopAudio = useCallback(() => {
     window.clearInterval(timerRef.current);
     timerRef.current = 0;
+    if (processorRef.current) {
+      processorRef.current.disconnect();
+      processorRef.current.onaudioprocess = null;
+      processorRef.current = null;
+    }
+    utteranceChunksRef.current = [];
+    utteranceSamplesRef.current = 0;
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
@@ -94,6 +107,22 @@ export function useMicrophoneVad(callbacks: {
       analyser.fftSize = 512;
       source.connect(analyser);
 
+      const processor = audioCtx.createScriptProcessor(2048, 1, 1);
+      const silentGain = audioCtx.createGain();
+      silentGain.gain.value = 0;
+      const maxSamples = audioCtx.sampleRate * 12;
+      processor.onaudioprocess = (ev) => {
+        if (!callbacksRef.current.captureUtterance || !vadRef.current.speaking) return;
+        if (utteranceSamplesRef.current >= maxSamples) return;
+        const input = ev.inputBuffer.getChannelData(0);
+        utteranceChunksRef.current.push(new Float32Array(input));
+        utteranceSamplesRef.current += input.length;
+      };
+      source.connect(processor);
+      processor.connect(silentGain);
+      silentGain.connect(audioCtx.destination);
+      processorRef.current = processor;
+
       const buf = new Float32Array(analyser.fftSize);
       const track = stream.getAudioTracks()[0];
       const label = track?.label || 'Local microphone';
@@ -111,10 +140,18 @@ export function useMicrophoneVad(callbacks: {
         vadRef.current = res.nextState;
         levelRef.current = res.level;
         if (res.started) {
+          utteranceChunksRef.current = [];
+          utteranceSamplesRef.current = 0;
           setUserSpeaking(true);
           callbacksRef.current.onSpeechStart?.();
         } else if (res.ended) {
           setUserSpeaking(false);
+          if (callbacksRef.current.captureUtterance && utteranceChunksRef.current.length > 0) {
+            const wav = encodeWavPcm16(utteranceChunksRef.current, audioCtx.sampleRate);
+            callbacksRef.current.onUtteranceWav?.(wav);
+          }
+          utteranceChunksRef.current = [];
+          utteranceSamplesRef.current = 0;
           callbacksRef.current.onSpeechEnd?.();
         }
       }, 40);

@@ -31,6 +31,17 @@ export interface BrainRequest {
 
 export type BrainProvider = 'local-sidecar' | 'ollama' | 'local-fallback';
 
+export interface LocalStackHealth {
+  sidecarOnline: boolean;
+  ollamaReachable: boolean;
+  textModel: string;
+  visionModel: string;
+  sttAvailable: boolean;
+  ttsAvailable: boolean;
+  ttsBackend: string;
+  voiceCloneReady: boolean;
+}
+
 export interface BrainResponse {
   source: BrainProvider;
   model: string;
