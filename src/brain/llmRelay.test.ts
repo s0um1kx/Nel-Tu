@@ -1,65 +1,34 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildProviderCandidates } from './llmRelay.ts';
+import { buildLocalRoutePlan } from './llmRelay.ts';
 
 describe('llmRelay', () => {
-  it('routes zai text primary with glm-4.5-flash fallback ahead of groq and openrouter', () => {
-    const queue = buildProviderCandidates(
-      {
-        ZAI_API_KEY: 'zai-test',
-        GROQ_API_KEY: 'groq-test',
-        OPENROUTER_API_KEY: 'or-test',
-      },
-      false,
-    );
-
-    assert.deepEqual(
-      queue.map((c) => `${c.provider}:${c.model}`),
-      [
-        'zai:glm-4.7-flash',
-        'zai:glm-4.5-flash',
-        'groq:openai/gpt-oss-20b',
-        'openrouter:deepseek/deepseek-chat-v3-0324:free',
-      ],
-    );
+  it('defaults to 4 GB VRAM tuned local Ollama models without requiring API keys', () => {
+    const plan = buildLocalRoutePlan({}, false);
+    assert.equal(plan.sidecarUrl, null);
+    assert.equal(plan.ollamaUrl, 'http://127.0.0.1:11434');
+    assert.equal(plan.textModel, 'qwen2.5:3b');
+    assert.equal(plan.visionModel, null);
+    assert.equal(plan.useTwoStageVision, false);
   });
 
-  it('prioritizes vision models for webcam snapshots without sending images to text-only providers', () => {
-    const queue = buildProviderCandidates(
+  it('uses two-stage local vision description when webcam model differs from text model', () => {
+    const plan = buildLocalRoutePlan({}, true);
+    assert.equal(plan.textModel, 'qwen2.5:3b');
+    assert.equal(plan.visionModel, 'moondream');
+    assert.equal(plan.useTwoStageVision, true);
+  });
+
+  it('skips two-stage captioning when vision and text point to one multimodal model', () => {
+    const plan = buildLocalRoutePlan(
       {
-        ZAI_API_KEY: 'zai-test',
-        GROQ_API_KEY: 'groq-test',
-        GEMINI_API_KEY: 'gem-test',
+        OLLAMA_MODEL: 'qwen3-vl:8b',
+        OLLAMA_VISION_MODEL: 'qwen3-vl:8b',
+        LOCAL_ASSISTANT_URL: 'http://127.0.0.1:8765/',
       },
       true,
     );
-
-    assert.equal(queue[0].provider, 'zai');
-    assert.equal(queue[0].model, 'glm-4.6v-flash');
-    assert.equal(queue[0].sendImage, true);
-    assert.equal(queue[1].provider, 'gemini');
-    assert.equal(queue[1].sendImage, true);
-    const groqEntry = queue.find((c) => c.provider === 'groq');
-    assert.ok(groqEntry);
-    assert.equal(groqEntry.sendImage, false);
-  });
-
-  it('supports siliconflow, modelscope, and custom OpenAI-compatible base urls', () => {
-    const queue = buildProviderCandidates(
-      {
-        LLM_PROVIDER: 'custom',
-        LLM_BASE_URL: 'https://example.invalid/v1',
-        LLM_API_KEY: 'custom-key',
-        LLM_MODEL: 'my-fast-model',
-        SILICONFLOW_API_KEY: 'sf-key',
-        MODELSCOPE_API_KEY: 'ms-key',
-      },
-      false,
-    );
-
-    assert.equal(queue[0].provider, 'custom');
-    assert.equal(queue[0].model, 'my-fast-model');
-    assert.equal(queue[1].provider, 'siliconflow');
-    assert.equal(queue[2].provider, 'modelscope');
+    assert.equal(plan.sidecarUrl, 'http://127.0.0.1:8765');
+    assert.equal(plan.useTwoStageVision, false);
   });
 });

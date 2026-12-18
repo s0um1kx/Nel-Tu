@@ -6,7 +6,6 @@ import {
   buildFallbackPlan,
   parseActionPlan,
   type BrainContext,
-  type BrainProvider,
   type BrainRequest,
   type BrainResponse,
   type ChatTurn,
@@ -17,6 +16,18 @@ import {
   isPresenceEventType,
   type ProactiveEventPayload,
 } from './proactiveSpeech.ts';
+
+export interface LocalRoutePlan {
+  sidecarUrl: string | null;
+  ollamaUrl: string;
+  textModel: string;
+  visionModel: string | null;
+  useTwoStageVision: boolean;
+}
+
+const DEFAULT_OLLAMA_URL = 'http://127.0.0.1:11434';
+const DEFAULT_TEXT_MODEL = 'qwen2.5:3b';
+const DEFAULT_VISION_MODEL = 'moondream';
 
 function loadLocalEnv(rootDir: string): Record<string, string> {
   const merged: Record<string, string> = {};
@@ -73,7 +84,8 @@ function validateBrainRequest(raw: unknown): BrainRequest | null {
     cameraActive: typeof c.cameraActive === 'boolean' ? c.cameraActive : false,
     distance: typeof c.distance === 'string' ? c.distance.slice(0, 24) : 'Medium',
     secondPerson: typeof c.secondPerson === 'boolean' ? c.secondPerson : false,
-    expression: typeof c.expression === 'string' ? (c.expression as BrainContext['expression']) : 'Neutral',
+    expression:
+      typeof c.expression === 'string' ? (c.expression as BrainContext['expression']) : 'Neutral',
     recentEvents: Array.isArray(c.recentEvents)
       ? c.recentEvents.filter((e): e is string => typeof e === 'string').slice(0, 5)
       : [],
@@ -110,200 +122,112 @@ function validateBrainRequest(raw: unknown): BrainRequest | null {
   return { text: obj.text.trim().slice(0, 600), history, context, imageBase64, proactive };
 }
 
-function selectSystemPrompt(req: BrainRequest): string {
-  return req.proactive
+export function buildLocalRoutePlan(
+  env: Record<string, string | undefined>,
+  hasImage: boolean,
+): LocalRoutePlan {
+  const sidecarUrl = (env.LOCAL_ASSISTANT_URL ?? '').trim().replace(/\/$/, '') || null;
+  const ollamaUrl = (env.OLLAMA_URL ?? '').trim().replace(/\/$/, '') || DEFAULT_OLLAMA_URL;
+  const textModel = (env.OLLAMA_MODEL || env.LLM_MODEL || '').trim() || DEFAULT_TEXT_MODEL;
+  const visionModel = hasImage
+    ? (env.OLLAMA_VISION_MODEL || env.LLM_VISION_MODEL || '').trim() || DEFAULT_VISION_MODEL
+    : null;
+  const useTwoStageVision = Boolean(visionModel && visionModel !== textModel);
+
+  return { sidecarUrl, ollamaUrl, textModel, visionModel, useTwoStageVision };
+}
+
+function selectSystemPrompt(req: BrainRequest, visionSummary?: string): string {
+  const base = req.proactive
     ? buildProactiveSystemPrompt(req.proactive, req.context)
     : buildCompanionSystemPrompt(req.context, Boolean(req.imageBase64));
+  if (!visionSummary) return base;
+  return `${base}\nLive local webcam description right now: ${visionSummary}`;
 }
 
-interface OpenAiMessageContentPart {
-  type: 'text' | 'image_url';
-  text?: string;
-  image_url?: { url: string };
-}
-
-interface ProviderCandidate {
-  provider: Exclude<BrainProvider, 'local-fallback'>;
-  kind: 'openai' | 'gemini' | 'ollama';
-  baseUrl: string;
-  apiKey: string;
-  model: string;
-  sendImage: boolean;
-  extraHeaders?: Record<string, string>;
-}
-
-interface OpenAiProviderSpec {
-  id: 'zai' | 'groq' | 'openrouter' | 'siliconflow' | 'modelscope';
-  defaultBaseUrl: string;
-  baseUrlEnv: string;
-  keyEnv: string;
-  modelEnv: string;
-  defaultModel: string;
-  visionModelEnv?: string;
-  defaultVisionModel?: string;
-}
-
-const OPENAI_PROVIDER_SPECS: readonly OpenAiProviderSpec[] = [
-  {
-    id: 'zai',
-    defaultBaseUrl: 'https://api.z.ai/api/paas/v4',
-    baseUrlEnv: 'ZAI_BASE_URL',
-    keyEnv: 'ZAI_API_KEY',
-    modelEnv: 'ZAI_MODEL',
-    defaultModel: 'glm-4.7-flash',
-    visionModelEnv: 'ZAI_VISION_MODEL',
-    defaultVisionModel: 'glm-4.6v-flash',
-  },
-  {
-    id: 'groq',
-    defaultBaseUrl: 'https://api.groq.com/openai/v1',
-    baseUrlEnv: 'GROQ_BASE_URL',
-    keyEnv: 'GROQ_API_KEY',
-    modelEnv: 'GROQ_MODEL',
-    defaultModel: 'openai/gpt-oss-20b',
-  },
-  {
-    id: 'openrouter',
-    defaultBaseUrl: 'https://openrouter.ai/api/v1',
-    baseUrlEnv: 'OPENROUTER_BASE_URL',
-    keyEnv: 'OPENROUTER_API_KEY',
-    modelEnv: 'OPENROUTER_MODEL',
-    defaultModel: 'deepseek/deepseek-chat-v3-0324:free',
-  },
-  {
-    id: 'siliconflow',
-    defaultBaseUrl: 'https://api.siliconflow.cn/v1',
-    baseUrlEnv: 'SILICONFLOW_BASE_URL',
-    keyEnv: 'SILICONFLOW_API_KEY',
-    modelEnv: 'SILICONFLOW_MODEL',
-    defaultModel: 'Qwen/Qwen2.5-7B-Instruct',
-  },
-  {
-    id: 'modelscope',
-    defaultBaseUrl: 'https://api-inference.modelscope.cn/v1',
-    baseUrlEnv: 'MODELSCOPE_BASE_URL',
-    keyEnv: 'MODELSCOPE_API_KEY',
-    modelEnv: 'MODELSCOPE_MODEL',
-    defaultModel: 'Qwen/Qwen2.5-7B-Instruct',
-  },
-];
-
-async function callOpenAiCompatible(
-  candidate: ProviderCandidate,
-  req: BrainRequest,
-): Promise<BrainResponse> {
-  const userContent: string | OpenAiMessageContentPart[] =
-    candidate.sendImage && req.imageBase64
-      ? [
-          { type: 'text', text: req.text },
-          { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${req.imageBase64}` } },
-        ]
-      : req.text;
-
-  const messages = [
-    { role: 'system', content: selectSystemPrompt(req) },
-    ...req.history.map((h) => ({ role: h.role, content: h.text })),
-    { role: 'user', content: userContent },
-  ];
-
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${candidate.apiKey}`,
-    'Content-Type': 'application/json',
-    ...candidate.extraHeaders,
-  };
-
-  const resp = await fetch(`${candidate.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+async function callLocalSidecar(sidecarUrl: string, req: BrainRequest): Promise<BrainResponse> {
+  const resp = await fetch(`${sidecarUrl}/chat`, {
     method: 'POST',
-    signal: AbortSignal.timeout(15000),
-    headers,
-    body: JSON.stringify({
-      model: candidate.model,
-      messages,
-      temperature: 0.7,
-      max_tokens: 600,
-    }),
+    signal: AbortSignal.timeout(20000),
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
   });
-  if (!resp.ok) {
-    const detail = await resp.text().catch(() => '');
-    throw new Error(
-      `${candidate.provider} HTTP ${resp.status}${detail ? `: ${detail.slice(0, 120)}` : ''}`,
-    );
-  }
-  const data = (await resp.json()) as {
-    choices?: { message?: { content?: string } }[];
+  if (!resp.ok) throw new Error(`Local sidecar HTTP ${resp.status}`);
+  const data = (await resp.json()) as { model?: string; plan?: unknown; say?: string };
+  const rawContent =
+    typeof data.plan === 'string'
+      ? data.plan
+      : data.plan && typeof data.plan === 'object'
+        ? JSON.stringify(data.plan)
+        : typeof data.say === 'string'
+          ? data.say
+          : '';
+  return {
+    source: 'local-sidecar',
+    model: typeof data.model === 'string' ? data.model : 'python-local',
+    plan: parseActionPlan(rawContent),
   };
-  const content = data.choices?.[0]?.message?.content ?? '';
-  return { source: candidate.provider, model: candidate.model, plan: parseActionPlan(content) };
 }
 
-async function callGemini(
-  apiKey: string,
-  model: string,
-  req: BrainRequest,
-): Promise<BrainResponse> {
-  const userParts: (
-    | { text: string }
-    | { inlineData: { mimeType: 'image/jpeg'; data: string } }
-  )[] = [{ text: req.text }];
-  if (req.imageBase64) {
-    userParts.push({ inlineData: { mimeType: 'image/jpeg', data: req.imageBase64 } });
-  }
-
-  const contents = [
-    ...req.history.map((h) => ({
-      role: h.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: h.text }],
-    })),
-    { role: 'user', parts: userParts },
-  ];
-  const resp = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-    {
-      method: 'POST',
-      signal: AbortSignal.timeout(15000),
-      headers: {
-        'x-goog-api-key': apiKey,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: selectSystemPrompt(req) }],
-        },
-        contents,
-        generationConfig: {
-          temperature: 0.7,
-          maxOutputTokens: 600,
-          responseMimeType: 'application/json',
-        },
-      }),
-    },
-  );
-  if (!resp.ok) {
-    const detail = await resp.text().catch(() => '');
-    throw new Error(`Gemini HTTP ${resp.status}${detail ? `: ${detail.slice(0, 120)}` : ''}`);
-  }
-  const data = (await resp.json()) as {
-    candidates?: { content?: { parts?: { text?: string }[] } }[];
-  };
-  const content = data.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
-  return { source: 'gemini', model, plan: parseActionPlan(content) };
-}
-
-async function callOllama(
-  baseUrl: string,
-  model: string,
-  req: BrainRequest,
-): Promise<BrainResponse> {
-  const messages = [
-    { role: 'system', content: selectSystemPrompt(req) },
-    ...req.history.map((h) => ({ role: h.role, content: h.text })),
-    { role: 'user', content: req.text },
-  ];
-  const resp = await fetch(`${baseUrl.replace(/\/$/, '')}/api/chat`, {
+async function describeWebcamWithOllama(
+  ollamaUrl: string,
+  visionModel: string,
+  imageBase64: string,
+): Promise<string> {
+  const resp = await fetch(`${ollamaUrl}/api/chat`, {
     method: 'POST',
+    signal: AbortSignal.timeout(20000),
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      model,
+      model: visionModel,
+      stream: false,
+      messages: [
+        {
+          role: 'user',
+          content:
+            'Describe what the person on webcam is doing, their expression, pose, and visible objects in 1 to 2 short factual sentences.',
+          images: [imageBase64],
+        },
+      ],
+    }),
+  });
+  if (!resp.ok) throw new Error(`Ollama vision HTTP ${resp.status}`);
+  const data = (await resp.json()) as { message?: { content?: string } };
+  return (data.message?.content ?? '').trim().slice(0, 260);
+}
+
+async function callOllama(route: LocalRoutePlan, req: BrainRequest): Promise<BrainResponse> {
+  let visionSummary: string | undefined;
+  let attachImageToMain = false;
+
+  if (req.imageBase64 && route.visionModel) {
+    if (route.useTwoStageVision) {
+      visionSummary = await describeWebcamWithOllama(
+        route.ollamaUrl,
+        route.visionModel,
+        req.imageBase64,
+      ).catch(() => undefined);
+    } else {
+      attachImageToMain = true;
+    }
+  }
+
+  const messages = [
+    { role: 'system', content: selectSystemPrompt(req, visionSummary) },
+    ...req.history.map((h) => ({ role: h.role, content: h.text })),
+    {
+      role: 'user',
+      content: req.text,
+      ...(attachImageToMain && req.imageBase64 ? { images: [req.imageBase64] } : {}),
+    },
+  ];
+
+  const resp = await fetch(`${route.ollamaUrl}/api/chat`, {
+    method: 'POST',
+    signal: AbortSignal.timeout(25000),
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: route.textModel,
       messages,
       stream: false,
       format: 'json',
@@ -311,152 +235,30 @@ async function callOllama(
   });
   if (!resp.ok) throw new Error(`Ollama HTTP ${resp.status}`);
   const data = (await resp.json()) as { message?: { content?: string } };
-  return { source: 'ollama', model, plan: parseActionPlan(data.message?.content ?? '') };
-}
-
-export function buildProviderCandidates(
-  env: Record<string, string | undefined>,
-  hasImage: boolean,
-): ProviderCandidate[] {
-  const explicit = (env.LLM_PROVIDER ?? '').trim().toLowerCase();
-  const geminiKey = env.GEMINI_API_KEY || (explicit === 'gemini' ? env.LLM_API_KEY || '' : '');
-  const ollamaUrl = env.OLLAMA_URL || 'http://127.0.0.1:11434';
-  const customBaseUrl = env.LLM_BASE_URL || '';
-  const customApiKey = env.LLM_API_KEY || '';
-
-  const buildSpecCandidate = (
-    spec: OpenAiProviderSpec,
-    visionPass: boolean,
-  ): ProviderCandidate | null => {
-    const apiKey = env[spec.keyEnv] || (explicit === spec.id ? customApiKey : '');
-    if (!apiKey) return null;
-    if (visionPass && !spec.defaultVisionModel && !env[spec.visionModelEnv ?? '']) return null;
-    const explicitModel = explicit === spec.id ? env.LLM_MODEL : undefined;
-    const model = visionPass
-      ? env[spec.visionModelEnv ?? ''] || (explicit === spec.id ? env.LLM_VISION_MODEL : undefined) || spec.defaultVisionModel || spec.defaultModel
-      : env[spec.modelEnv] || explicitModel || spec.defaultModel;
-    return {
-      provider: spec.id,
-      kind: 'openai',
-      baseUrl: env[spec.baseUrlEnv] || spec.defaultBaseUrl,
-      apiKey,
-      model,
-      sendImage: visionPass,
-      ...(spec.id === 'openrouter' ? { extraHeaders: { 'X-Title': 'Nel-Tu Companion' } } : {}),
-    };
+  return {
+    source: 'ollama',
+    model: route.textModel,
+    plan: parseActionPlan(data.message?.content ?? ''),
   };
-
-  const candidates: ProviderCandidate[] = [];
-  const seen = new Set<string>();
-  const push = (c: ProviderCandidate | null) => {
-    if (!c) return;
-    const key = `${c.provider}:${c.model}:${c.sendImage ? 'v' : 't'}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      candidates.push(c);
-    }
-  };
-
-  const pushByName = (name: string, visionPass = false) => {
-    const spec = OPENAI_PROVIDER_SPECS.find((s) => s.id === name);
-    if (spec) {
-      const primary = buildSpecCandidate(spec, visionPass);
-      push(primary);
-      if (
-        spec.id === 'zai' &&
-        !visionPass &&
-        primary &&
-        !env.ZAI_MODEL &&
-        !(explicit === 'zai' && env.LLM_MODEL)
-      ) {
-        push({ ...primary, model: 'glm-4.5-flash' });
-      }
-      return;
-    }
-    if (name === 'gemini' && geminiKey) {
-      push({
-        provider: 'gemini',
-        kind: 'gemini',
-        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-        apiKey: geminiKey,
-        model:
-          (visionPass ? env.GEMINI_VISION_MODEL : undefined) ||
-          env.GEMINI_MODEL ||
-          (explicit === 'gemini' ? env.LLM_MODEL : undefined) ||
-          'gemini-flash-lite-latest',
-        sendImage: visionPass,
-      });
-    } else if ((name === 'custom' || name === 'openai') && customBaseUrl && customApiKey) {
-      push({
-        provider: 'custom',
-        kind: 'openai',
-        baseUrl: customBaseUrl,
-        apiKey: customApiKey,
-        model:
-          (visionPass ? env.LLM_VISION_MODEL : undefined) || env.LLM_MODEL || 'gpt-4o-mini',
-        sendImage: visionPass,
-      });
-    } else if (name === 'ollama') {
-      push({
-        provider: 'ollama',
-        kind: 'ollama',
-        baseUrl: ollamaUrl,
-        apiKey: '',
-        model:
-          env.OLLAMA_MODEL || (explicit === 'ollama' ? env.LLM_MODEL : undefined) || 'llama3.2',
-        sendImage: false,
-      });
-    }
-  };
-
-  // Prioritize vision-capable endpoints when a live webcam frame is attached.
-  if (hasImage && explicit !== 'ollama') {
-    if (explicit === 'zai' || explicit === 'gemini' || explicit === 'custom') {
-      pushByName(explicit, true);
-    }
-    pushByName('zai', true);
-    pushByName('gemini', true);
-    if (env.LLM_VISION_MODEL && customBaseUrl && customApiKey) {
-      pushByName('custom', true);
-    }
-  }
-
-  if (explicit) {
-    pushByName(explicit, false);
-  }
-  if (customBaseUrl && customApiKey) {
-    pushByName('custom', false);
-  }
-  for (const spec of OPENAI_PROVIDER_SPECS) {
-    pushByName(spec.id, false);
-  }
-  pushByName('gemini', false);
-  if (explicit === 'ollama' || env.OLLAMA_MODEL) {
-    pushByName('ollama', false);
-  }
-
-  return candidates;
 }
 
 async function routeBrainRequest(rootDir: string, req: BrainRequest): Promise<BrainResponse> {
   const env = loadLocalEnv(rootDir);
-  const candidates = buildProviderCandidates(env, Boolean(req.imageBase64));
-
+  const route = buildLocalRoutePlan(env, Boolean(req.imageBase64));
   const errors: string[] = [];
-  for (const c of candidates) {
+
+  if (route.sidecarUrl) {
     try {
-      if (c.kind === 'openai') {
-        return await callOpenAiCompatible(c, req);
-      }
-      if (c.kind === 'gemini') {
-        return await callGemini(c.apiKey, c.model, req);
-      }
-      if (c.kind === 'ollama') {
-        return await callOllama(c.baseUrl, c.model, req);
-      }
+      return await callLocalSidecar(route.sidecarUrl, req);
     } catch (err) {
-      errors.push(`${c.provider}: ${err instanceof Error ? err.message : String(err)}`);
+      errors.push(`sidecar: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  try {
+    return await callOllama(route, req);
+  } catch (err) {
+    errors.push(`ollama: ${err instanceof Error ? err.message : String(err)}`);
   }
 
   return {

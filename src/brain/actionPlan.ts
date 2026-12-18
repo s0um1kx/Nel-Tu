@@ -29,16 +29,7 @@ export interface BrainRequest {
   proactive?: ProactiveEventPayload;
 }
 
-export type BrainProvider =
-  | 'zai'
-  | 'groq'
-  | 'gemini'
-  | 'openrouter'
-  | 'siliconflow'
-  | 'modelscope'
-  | 'custom'
-  | 'ollama'
-  | 'local-fallback';
+export type BrainProvider = 'local-sidecar' | 'ollama' | 'local-fallback';
 
 export interface BrainResponse {
   source: BrainProvider;
@@ -231,7 +222,7 @@ export function buildFallbackPlan(userText: string, context: BrainContext): Acti
 
   if (q.includes('?')) {
     return {
-      say: 'Good question. Give me a Groq or Gemini key in .env.local and I can think way deeper about that.',
+      say: 'Good question. Start Ollama locally with qwen2.5:3b and I can think way deeper about that.',
       emotion: 'Surprised',
       emotionStrength: 0.65,
       gaze: 'user_face',
@@ -242,7 +233,7 @@ export function buildFallbackPlan(userText: string, context: BrainContext): Acti
   }
 
   return {
-    say: 'Got it, I am listening. Keep talking or add a free Groq or Gemini key in .env.local for full AI replies.',
+    say: 'Got it, I am listening. Start local Ollama to unlock full offline AI replies.',
     emotion: 'Happy',
     emotionStrength: 0.65,
     gaze: 'user_face',
