@@ -22,7 +22,16 @@ import {
   Waves,
   X,
 } from 'lucide-react';
-import type { BrainProvider, BrainResponse, ChatTurn } from './brain/actionPlan';
+import type {
+  BrainContext,
+  BrainProvider,
+  BrainResponse,
+  ChatTurn,
+} from './brain/actionPlan';
+import {
+  buildProactiveFallbackPlan,
+  type ProactiveEventPayload,
+} from './brain/proactiveSpeech';
 import {
   appendEpisode,
   appendShortTermEvent,
@@ -63,6 +72,7 @@ import {
   type Mouth,
   type Sliders,
 } from './rig/types';
+import type { ActionPlan } from './voice/types';
 import { useCompanionSim } from './rig/useCompanionSim';
 
 type InspectorTab = 'controls' | 'brain';
@@ -99,18 +109,21 @@ export default function App() {
   const [quietMode, setQuietMode] = useState(false);
   const [hideSelfView, setHideSelfView] = useState(false);
   const [memoryStore, setMemoryStore] = useState<CompanionMemoryStore>(() => loadMemoryStore());
+  const [lastDecision, setLastDecision] = useState<InitiativeDecision | null>(null);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const historyRef = useRef<ChatTurn[]>([]);
   const abortRef = useRef<AbortController | null>(null);
+  const proactiveAbortRef = useRef<AbortController | null>(null);
+  const proactiveTimerRef = useRef<number | null>(null);
 
   const { camera, enableCamera, disableCamera } = useCameraFeed();
   const floating = useFloatingWindow();
   const cameraPerceptionRef = useRef<PerceptionInput | null>(null);
   const trackerSignalsBox = useRef<{ current: typeof INITIAL_SIGNALS } | null>(null);
   const initiativeStateRef = useRef<InitiativeState>(INITIAL_INITIATIVE_STATE);
-  const lastDecisionRef = useRef<InitiativeDecision | null>(null);
+  const lastDecisionUiAtRef = useRef<number>(0);
   const lastActivityAtRef = useRef<number>(performance.now());
   const userSpeakingRef = useRef(false);
   const quietModeRef = useRef(quietMode);
@@ -166,14 +179,59 @@ export default function App() {
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
 
+  const cancelProactive = () => {
+    if (proactiveTimerRef.current !== null) {
+      window.clearTimeout(proactiveTimerRef.current);
+      proactiveTimerRef.current = null;
+    }
+    if (proactiveAbortRef.current) {
+      proactiveAbortRef.current.abort();
+      proactiveAbortRef.current = null;
+    }
+  };
+
+  const buildBrainContext = (store: CompanionMemoryStore, query: string): BrainContext => {
+    const snap = snapshotRef.current;
+    const summary = summarizeMemory(store, query);
+    return {
+      mood: snap.mood,
+      energy: snap.energy,
+      affection: snap.affection,
+      present: snap.present,
+      cameraActive: camera.kind === 'active',
+      distance: snap.distance,
+      secondPerson: Boolean(cameraPerceptionRef.current?.secondPerson),
+      expression,
+      recentEvents: snap.memory.map((m) => m.label),
+      memorySummary: summary || undefined,
+      userName: getUserName(store),
+    };
+  };
+
+  const deliverBrainPlan = (plan: ActionPlan, source: BrainProvider, userText?: string) => {
+    historyRef.current = [
+      ...historyRef.current.slice(-8),
+      ...(userText ? [{ role: 'user' as const, text: userText }] : []),
+      { role: 'assistant' as const, text: plan.say },
+    ];
+    commitMemory((prev) => appendSpokenLine(prev, plan.say));
+    setThinking(false);
+    setExpression(plan.emotion);
+    applyActionPlan(plan);
+    setReply({ text: plan.say, source });
+    setMode('Talking');
+    voice.speakText(plan.say, plan.emotion);
+  };
+
   const micVad = useMicrophoneVad({
     onSpeechStart: () => {
       lastActivityAtRef.current = performance.now();
+      cancelProactive();
       if (abortRef.current) {
         abortRef.current.abort();
         abortRef.current = null;
-        setThinking(false);
       }
+      setThinking(false);
       if (voice.speakingRef.current) {
         voice.stop();
         pushMemory('Interrupted speech', 1000);
@@ -190,8 +248,72 @@ export default function App() {
 
   userSpeakingRef.current = micVad.userSpeaking;
 
+  const triggerProactiveSpeech = (decision: InitiativeDecision) => {
+    if (quietModeRef.current || userSpeakingRef.current || abortRef.current) return;
+    cancelProactive();
+    const ctrl = new AbortController();
+    proactiveAbortRef.current = ctrl;
+    const store = memoryStoreRef.current;
+    const context = buildBrainContext(store, decision.event.type);
+    const hour = new Date().getHours();
+    const timeOfDay = hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening';
+    const proactive: ProactiveEventPayload = {
+      eventType: decision.event.type,
+      absenceDurationMs: Number(decision.event.context.absenceDurationMs ?? 0) || undefined,
+      lastLines: store.lastLines.slice(-6),
+      timeOfDay,
+    };
+
+    const startedAt = performance.now();
+    setThinking(true);
+    const finishAfterHumanPause = (plan: ActionPlan, source: BrainProvider) => {
+      const waitMs = Math.max(0, 480 - (performance.now() - startedAt));
+      proactiveTimerRef.current = window.setTimeout(() => {
+        proactiveTimerRef.current = null;
+        if (
+          ctrl.signal.aborted ||
+          quietModeRef.current ||
+          userSpeakingRef.current ||
+          abortRef.current
+        ) {
+          setThinking(false);
+          return;
+        }
+        deliverBrainPlan(plan, source);
+      }, waitMs);
+    };
+
+    void fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: ctrl.signal,
+      body: JSON.stringify({
+        text: `[Proactive] ${decision.event.type}`,
+        history: historyRef.current.slice(-4),
+        proactive,
+        context,
+      }),
+    })
+      .then(async (resp) => {
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        return (await resp.json()) as BrainResponse;
+      })
+      .then((data) => {
+        if (ctrl.signal.aborted) return;
+        finishAfterHumanPause(data.plan, data.source);
+      })
+      .catch(() => {
+        if (ctrl.signal.aborted) return;
+        finishAfterHumanPause(buildProactiveFallbackPlan(proactive, context), 'local-fallback');
+      })
+      .finally(() => {
+        if (proactiveAbortRef.current === ctrl) proactiveAbortRef.current = null;
+      });
+  };
+
   const handlePresenceEvents = (events: PresenceEvent[]) => {
     for (const ev of events) {
+      const now = ev.startedAt || performance.now();
       const { decision, nextState } = evaluateInitiative(
         {
           event: ev,
@@ -199,12 +321,15 @@ export default function App() {
           brain: snapshotRef.current,
           userSpeaking: userSpeakingRef.current,
           quietMode: quietModeRef.current,
-          now: ev.startedAt || performance.now(),
+          now,
         },
         initiativeStateRef.current,
       );
       initiativeStateRef.current = nextState;
-      lastDecisionRef.current = decision;
+      if (now - lastDecisionUiAtRef.current >= 250 || decision.band !== 'silent') {
+        lastDecisionUiAtRef.current = now;
+        setLastDecision(decision);
+      }
       if (decision.band !== 'silent') {
         lastActivityAtRef.current = performance.now();
         applyNonverbalReaction(decision.reaction);
@@ -217,6 +342,9 @@ export default function App() {
           if (episode) updated = appendEpisode(updated, episode);
           return updated;
         });
+        if (decision.band === 'speak') {
+          triggerProactiveSpeech(decision);
+        }
       }
     }
   };
@@ -224,6 +352,7 @@ export default function App() {
   const sendMessage = async (rawText: string) => {
     const text = rawText.trim();
     if (!text) return;
+    cancelProactive();
     lastActivityAtRef.current = performance.now();
     const extractedFacts = extractFactsFromUserText(text, Date.now());
     const nextMem = commitMemory((prev) => {
@@ -233,8 +362,7 @@ export default function App() {
       }
       return updated;
     });
-    const memorySummary = summarizeMemory(nextMem, text);
-    const userName = getUserName(nextMem);
+    const context = buildBrainContext(nextMem, text);
     setDraft('');
     voice.stop();
     if (abortRef.current) abortRef.current.abort();
@@ -256,37 +384,13 @@ export default function App() {
           text,
           history: historyRef.current.slice(-6),
           imageBase64: imageBase64 ?? undefined,
-          context: {
-            mood: snapshot.mood,
-            energy: snapshot.energy,
-            affection: snapshot.affection,
-            present: snapshot.present,
-            cameraActive: camera.kind === 'active',
-            distance: snapshot.distance,
-            secondPerson: Boolean(cameraPerceptionRef.current?.secondPerson),
-            expression,
-            recentEvents: snapshot.memory.map((m) => m.label),
-            memorySummary: memorySummary || undefined,
-            userName,
-          },
+          context,
         }),
       });
       if (!resp.ok) throw new Error(`Chat HTTP ${resp.status}`);
       const data = (await resp.json()) as BrainResponse;
       if (ctrl.signal.aborted) return;
-
-      historyRef.current = [
-        ...historyRef.current.slice(-8),
-        { role: 'user', text },
-        { role: 'assistant', text: data.plan.say },
-      ];
-      commitMemory((prev) => appendSpokenLine(prev, data.plan.say));
-      setThinking(false);
-      setExpression(data.plan.emotion);
-      applyActionPlan(data.plan);
-      setReply({ text: data.plan.say, source: data.source });
-      setMode('Talking');
-      voice.speakText(data.plan.say, data.plan.emotion);
+      deliverBrainPlan(data.plan, data.source, text);
     } catch (err) {
       if (ctrl.signal.aborted) return;
       setThinking(false);
@@ -345,8 +449,13 @@ export default function App() {
       void video.play().catch(() => {});
     } else {
       video.srcObject = null;
+      cancelProactive();
     }
   }, [camera]);
+
+  useEffect(() => {
+    if (quietMode) cancelProactive();
+  }, [quietMode]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -406,13 +515,14 @@ export default function App() {
   };
 
   const reset = () => {
+    cancelProactive();
     if (abortRef.current) abortRef.current.abort();
     voice.stop();
     setThinking(false);
     setReply(null);
     historyRef.current = [];
     initiativeStateRef.current = INITIAL_INITIATIVE_STATE;
-    lastDecisionRef.current = null;
+    setLastDecision(null);
     lastActivityAtRef.current = performance.now();
     setExpression('Neutral');
     setMode('Idle');
@@ -492,11 +602,25 @@ export default function App() {
   ];
 
   const perceptionRows: [string, string][] = [
-    ['Present', snapshot.present ? 'Yes' : 'No'],
-    ['Source', camera.kind === 'active' ? 'Camera' : 'Pointer'],
-    ['Distance', snapshot.distance],
+    ['Present', camera.kind === 'active' ? (tracker.signals.facePresent ? 'Yes' : 'No') : snapshot.present ? 'Yes' : 'No'],
+    ['Distance', camera.kind === 'active' ? tracker.signals.distance : snapshot.distance],
+    ['Gaze', camera.kind === 'active' ? (tracker.signals.gazeAtCamera ? 'At camera' : 'Away') : follow ? 'Pointer' : 'Idle'],
+    ['Confidence', camera.kind === 'active' ? `${Math.round(tracker.signals.confidence * 100)}%` : 'Pointer'],
+    ['Smile', `${Math.round(tracker.signals.smileScore * 100)}%`],
+    ['Tired', `${Math.round(tracker.signals.tiredScore * 100)}%`],
+    ['Hand gesture', tracker.signals.handGesture],
     ['Sudden move', snapshot.sudden ? 'Yes' : 'No'],
   ];
+
+  const cooldownText =
+    lastDecision &&
+    lastDecision.cooldownUntil > snapshot.now &&
+    Number.isFinite(lastDecision.cooldownUntil)
+      ? `${Math.ceil((lastDecision.cooldownUntil - snapshot.now) / 1000)}s`
+      : lastDecision?.blockedBy && lastDecision.blockedBy !== 'none'
+        ? lastDecision.blockedBy
+        : 'ready';
+  const lastSpokenLine = memoryStore.lastLines[memoryStore.lastLines.length - 1] ?? 'none';
 
   const sectionHead = 'mono mb-2.5 flex items-center gap-2 text-[11px] uppercase tracking-[0.2em] text-[var(--muted)]';
   const cameraActive = camera.kind === 'active';
@@ -1060,6 +1184,45 @@ export default function App() {
                         </div>
                       </div>
                     ))}
+                  </div>
+
+                  <div className="space-y-2 border-t border-[var(--line)] pt-3">
+                    <h3 className="mono text-[10px] uppercase tracking-[0.18em] text-[var(--muted)]">
+                      Initiative
+                    </h3>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="rounded-xl bg-[var(--panel-2)] px-3 py-2">
+                        <p className="mono text-[10px] uppercase tracking-[0.15em] text-[var(--muted)]">
+                          Last event
+                        </p>
+                        <p className="mt-0.5 text-xs font-semibold">
+                          {lastDecision?.event.type ?? 'none'}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-[var(--panel-2)] px-3 py-2">
+                        <p className="mono text-[10px] uppercase tracking-[0.15em] text-[var(--muted)]">
+                          Score
+                        </p>
+                        <p className="mt-0.5 text-xs font-semibold">
+                          {lastDecision ? lastDecision.breakdown.total.toFixed(2) : '0.00'}
+                        </p>
+                      </div>
+                      <div className="rounded-xl bg-[var(--panel-2)] px-3 py-2">
+                        <p className="mono text-[10px] uppercase tracking-[0.15em] text-[var(--muted)]">
+                          Decision
+                        </p>
+                        <p className="mt-0.5 text-xs font-semibold">{lastDecision?.band ?? 'silent'}</p>
+                      </div>
+                      <div className="rounded-xl bg-[var(--panel-2)] px-3 py-2">
+                        <p className="mono text-[10px] uppercase tracking-[0.15em] text-[var(--muted)]">
+                          Cooldown
+                        </p>
+                        <p className="mt-0.5 text-xs font-semibold">{cooldownText}</p>
+                      </div>
+                    </div>
+                    <p className="text-xs text-[var(--muted)] [overflow-wrap:anywhere]">
+                      Last line: {lastSpokenLine}
+                    </p>
                   </div>
 
                   <div>

@@ -10,6 +10,12 @@ import {
   type BrainResponse,
   type ChatTurn,
 } from './actionPlan';
+import {
+  buildProactiveFallbackPlan,
+  buildProactiveSystemPrompt,
+  isPresenceEventType,
+  type ProactiveEventPayload,
+} from './proactiveSpeech';
 
 function loadLocalEnv(rootDir: string): Record<string, string> {
   const merged: Record<string, string> = {};
@@ -70,17 +76,43 @@ function validateBrainRequest(raw: unknown): BrainRequest | null {
     recentEvents: Array.isArray(c.recentEvents)
       ? c.recentEvents.filter((e): e is string => typeof e === 'string').slice(0, 5)
       : [],
+    memorySummary: typeof c.memorySummary === 'string' ? c.memorySummary.slice(0, 600) : undefined,
+    userName: typeof c.userName === 'string' ? c.userName.slice(0, 40) : undefined,
   };
 
+  let proactive: ProactiveEventPayload | undefined;
+  if (typeof obj.proactive === 'object' && obj.proactive !== null && !Array.isArray(obj.proactive)) {
+    const p = obj.proactive as Record<string, unknown>;
+    if (isPresenceEventType(p.eventType)) {
+      proactive = {
+        eventType: p.eventType,
+        absenceDurationMs:
+          typeof p.absenceDurationMs === 'number' && Number.isFinite(p.absenceDurationMs)
+            ? p.absenceDurationMs
+            : undefined,
+        lastLines: Array.isArray(p.lastLines)
+          ? p.lastLines.filter((l): l is string => typeof l === 'string').slice(-6)
+          : undefined,
+        timeOfDay: typeof p.timeOfDay === 'string' ? p.timeOfDay.slice(0, 24) : undefined,
+      };
+    }
+  }
+
   let imageBase64: string | undefined;
-  if (typeof obj.imageBase64 === 'string' && obj.imageBase64.length > 0) {
+  if (!proactive && typeof obj.imageBase64 === 'string' && obj.imageBase64.length > 0) {
     const cleaned = obj.imageBase64.replace(/^data:image\/jpeg;base64,/i, '').trim();
     if (cleaned.length > 0 && cleaned.length <= 240_000) {
       imageBase64 = cleaned;
     }
   }
 
-  return { text: obj.text.trim().slice(0, 600), history, context, imageBase64 };
+  return { text: obj.text.trim().slice(0, 600), history, context, imageBase64, proactive };
+}
+
+function selectSystemPrompt(req: BrainRequest): string {
+  return req.proactive
+    ? buildProactiveSystemPrompt(req.proactive, req.context)
+    : buildCompanionSystemPrompt(req.context, Boolean(req.imageBase64));
 }
 
 async function callGroq(
@@ -89,7 +121,7 @@ async function callGroq(
   req: BrainRequest,
 ): Promise<BrainResponse> {
   const messages = [
-    { role: 'system', content: buildCompanionSystemPrompt(req.context) },
+    { role: 'system', content: selectSystemPrompt(req) },
     ...req.history.map((h) => ({ role: h.role, content: h.text })),
     { role: 'user', content: req.text },
   ];
@@ -149,7 +181,7 @@ async function callGemini(
       },
       body: JSON.stringify({
         systemInstruction: {
-          parts: [{ text: buildCompanionSystemPrompt(req.context, Boolean(req.imageBase64)) }],
+          parts: [{ text: selectSystemPrompt(req) }],
         },
         contents,
         generationConfig: {
@@ -177,7 +209,7 @@ async function callOllama(
   req: BrainRequest,
 ): Promise<BrainResponse> {
   const messages = [
-    { role: 'system', content: buildCompanionSystemPrompt(req.context) },
+    { role: 'system', content: selectSystemPrompt(req) },
     ...req.history.map((h) => ({ role: h.role, content: h.text })),
     { role: 'user', content: req.text },
   ];
@@ -236,7 +268,9 @@ async function routeBrainRequest(rootDir: string, req: BrainRequest): Promise<Br
   return {
     source: 'local-fallback',
     model: 'rule-fallback',
-    plan: buildFallbackPlan(req.text, req.context),
+    plan: req.proactive
+      ? buildProactiveFallbackPlan(req.proactive, req.context)
+      : buildFallbackPlan(req.text, req.context),
     ...(errors.length > 0 ? { warning: `${errors.join('; ')}; using local fallback.` } : {}),
   };
 }

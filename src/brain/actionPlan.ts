@@ -1,5 +1,6 @@
 import type { ExprName } from '../rig/types';
 import type { ActionPlan } from '../voice/types';
+import type { ProactiveEventPayload } from './proactiveSpeech';
 
 export interface ChatTurn {
   role: 'user' | 'assistant';
@@ -25,6 +26,7 @@ export interface BrainRequest {
   history: ChatTurn[];
   context: BrainContext;
   imageBase64?: string;
+  proactive?: ProactiveEventPayload;
 }
 
 export type BrainProvider = 'groq' | 'gemini' | 'ollama' | 'local-fallback';
