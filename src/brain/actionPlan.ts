@@ -29,7 +29,16 @@ export interface BrainRequest {
   proactive?: ProactiveEventPayload;
 }
 
-export type BrainProvider = 'groq' | 'gemini' | 'ollama' | 'local-fallback';
+export type BrainProvider =
+  | 'zai'
+  | 'groq'
+  | 'gemini'
+  | 'openrouter'
+  | 'siliconflow'
+  | 'modelscope'
+  | 'custom'
+  | 'ollama'
+  | 'local-fallback';
 
 export interface BrainResponse {
   source: BrainProvider;
