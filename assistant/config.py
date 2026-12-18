@@ -20,6 +20,7 @@ class AssistantConfig:
   tts_backend: str = "kokoro"
   tts_voice: str = "af_heart"
   voice_ref_wav: str = ""
+  voice_clone_cmd: str = ""
   host: str = "127.0.0.1"
   port: int = 8765
   max_history_turns: int = 8
@@ -88,6 +89,7 @@ def load_config(root_dir: Path | None = None, environ: dict[str, str] | None = N
       tts_backend=merged.get("TTS_BACKEND", defaults.tts_backend).lower(),
       tts_voice=merged.get("TTS_VOICE", defaults.tts_voice),
       voice_ref_wav=merged.get("VOICE_REF_WAV", defaults.voice_ref_wav),
+      voice_clone_cmd=merged.get("VOICE_CLONE_CMD", defaults.voice_clone_cmd),
       host=merged.get("ASSISTANT_HOST", defaults.host),
       port=_parse_int(merged.get("ASSISTANT_PORT"), defaults.port, 1024, 65535),
       max_history_turns=_parse_int(merged.get("MAX_HISTORY_TURNS"), defaults.max_history_turns, 2, 20),
